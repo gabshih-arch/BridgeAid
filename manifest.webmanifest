@@ -5,13 +5,5 @@
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#155f4a",
-  "description": "Find trusted local services and nationwide benefits with location-aware eligibility guidance.",
-  "icons": [
-    {
-      "src": "assets/logo-bridgeaid-icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
-  ]
+  "description": "Find trusted community help and organize a resource plan."
 }

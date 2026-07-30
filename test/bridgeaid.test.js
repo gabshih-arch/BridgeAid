@@ -119,37 +119,12 @@ import {
 import { registrationGuidance } from '../js/services/registration-service.js';
 import { categories, resources, nationwideResources } from '../data/resources.js';
 import {
-  createSearchLifecycle,
-  beginSearchState,
-  completeSearchState,
-  searchFailureOutcome
-} from '../js/services/search-lifecycle-service.js';
-import {
-  normalizeLocalSearchRequest,
-  applyLocalSearchRequest
-} from '../js/services/local-search-workflow.js';
+  nationwideQuizQuestions,
+  evaluateNationwideResources
+} from '../js/services/nationwide-quiz-service.js';
+import { buildDecisionPlan, normalizePlanConstraints } from '../js/services/decision-plan-service.js';
 import { parseSituation } from '../js/services/situation-service.js';
 import { eligibilityRecord, exportEligibilityCsv } from '../js/services/eligibility-data-service.js';
-import { hashForPage, isCurrentPage, pageFromHash } from '../js/services/route-service.js';
-import {
-  conditionalEligibilityQuestions,
-  evaluateNationwideProgram,
-  matchNationwidePrograms
-} from '../js/services/nationwide-eligibility-service.js';
-import {
-  NATIONWIDE_ELIGIBILITY_PROFILES,
-  nationwideEligibilityReviewQueue
-} from '../data/nationwide-eligibility-research.js';
-import {
-  eligibilityForLocation,
-  locationContext,
-  matchesUserLocation
-} from '../js/services/location-eligibility-service.js';
-import {
-  isDisplayableResource,
-  isDisallowedPoliticalResult,
-  isGenericOrganizationName
-} from '../js/services/resource-quality-service.js';
 
 class MemoryStorage {
   constructor() {
@@ -370,143 +345,6 @@ test('request coordination deduplicates concurrent external work', async () => {
   assert.equal(calls, 1);
   release('complete');
   assert.equal(await duplicate, 'complete');
-});
-
-test('request coordination releases failed work so a retry can run', async () => {
-  const coordinator = createRequestCoordinator();
-  await assert.rejects(
-    coordinator.run('retryable-search', async () => {
-      throw new Error('temporary failure');
-    }),
-    /temporary failure/
-  );
-  assert.equal(coordinator.size(), 0);
-  assert.equal(await coordinator.run('retryable-search', async () => 'recovered'), 'recovered');
-});
-
-test('every search begins with clean transient state and can recover after failure', () => {
-  const lifecycle = createSearchLifecycle();
-  const state = {
-    liveResults: [{ id: 'old' }],
-    errorKey: 'searchUnavailable',
-    errorText: 'old failure',
-    noticeKey: 'old notice',
-    loading: false,
-    discoveryStatus: 'unavailable'
-  };
-  const failed = lifecycle.begin('city-a');
-  beginSearchState(state, { key: failed.key, requestId: failed.id });
-  assert.equal(state.errorKey, '');
-  assert.equal(state.errorText, '');
-  assert.equal(state.loading, true);
-  assert.deepEqual(state.liveResults, []);
-  completeSearchState(state, { hasResults: false, errorKey: 'searchUnavailable' });
-  lifecycle.finish(failed);
-  const retry = lifecycle.begin('city-a');
-  beginSearchState(state, { key: retry.key, requestId: retry.id });
-  assert.equal(state.errorKey, '');
-  assert.equal(state.loading, true);
-  assert.equal(lifecycle.isCurrent(retry), true);
-});
-
-test('rapid location changes make only the newest search current', () => {
-  const lifecycle = createSearchLifecycle();
-  const cityA = lifecycle.begin('city-a');
-  const cityB = lifecycle.begin('city-b');
-  assert.equal(lifecycle.isCurrent(cityA), false);
-  assert.equal(lifecycle.finish(cityA), false);
-  assert.equal(lifecycle.isCurrent(cityB), true);
-  assert.equal(lifecycle.finish(cityB), true);
-});
-
-test('self and helper searches normalize into the same local-search request shape', () => {
-  const self = normalizeLocalSearchRequest({
-    mode: 'self',
-    category: 'food',
-    location: '98101',
-    radiusValue: 5,
-    unit: 'mi',
-    travelMode: 'walking',
-    situation: 'food tonight'
-  });
-  const helper = normalizeLocalSearchRequest({
-    mode: 'helper',
-    categories: ['food'],
-    location: '98101',
-    radiusValue: 5,
-    unit: 'mi',
-    travelMode: 'walking',
-    situation: 'food tonight'
-  });
-  assert.equal(self.ok, true);
-  assert.equal(helper.ok, true);
-  assert.deepEqual(
-    { ...self.request, mode: 'shared' },
-    { ...helper.request, mode: 'shared' }
-  );
-});
-
-test('local-search workflow validates required fields and supports GPS without storing coordinates elsewhere', () => {
-  assert.deepEqual(
-    normalizeLocalSearchRequest({ mode: 'self', category: '', location: '98101' }),
-    { ok: false, errorKey: 'locationRequired', focus: '#needSelect' }
-  );
-  assert.deepEqual(
-    normalizeLocalSearchRequest({ mode: 'helper', categories: ['food'], location: '' }),
-    { ok: false, errorKey: 'locationRequired', focus: '#helperLocationInput' }
-  );
-  const gps = normalizeLocalSearchRequest({
-    mode: 'self',
-    category: 'food',
-    coordinates: { lat: 47.61, lng: -122.33 }
-  }, { gpsLabel: 'Current location' });
-  assert.equal(gps.ok, true);
-  assert.equal(gps.request.location, 'Current location');
-  assert.deepEqual(gps.request.coordinates, { lat: 47.61, lng: -122.33 });
-});
-
-test('applying a local-search request resets transient results and parses shared context', () => {
-  const state = {
-    liveResults: [{ id: 'old' }],
-    storedResults: [],
-    locationSuggestions: ['old'],
-    errorKey: 'searchUnavailable',
-    errorText: 'old',
-    noticeKey: 'old',
-    visibleResults: 99,
-    searched: false
-  };
-  const normalized = normalizeLocalSearchRequest({
-    mode: 'helper',
-    categories: ['food', 'shelter'],
-    location: 'Seattle, WA',
-    situation: 'tonight',
-    context: 'no identification'
-  });
-  applyLocalSearchRequest(state, normalized.request, {
-    parseSituation,
-    sourceResources: [{ id: 'stored' }]
-  });
-  assert.deepEqual(state.searchCategories, ['food', 'shelter']);
-  assert.equal(state.category, 'food');
-  assert.equal(state.searched, true);
-  assert.equal(state.liveResults.length, 0);
-  assert.equal(state.visibleResults, 20);
-  assert.equal(state.errorKey, '');
-  assert.equal(state.situationConstraints.noId, true);
-});
-
-test('live discovery failure preserves verified results and reserves Retry for total failure', () => {
-  assert.deepEqual(searchFailureOutcome(new Error('overpass unavailable'), true), {
-    errorKey: '',
-    noticeKey: 'searchPartialResults',
-    partial: true
-  });
-  assert.deepEqual(searchFailureOutcome(new Error('overpass unavailable'), false), {
-    errorKey: 'searchUnavailable',
-    noticeKey: '',
-    partial: false
-  });
 });
 
 test('stored-first responses return before background enrichment and record latency', async () => {
@@ -757,164 +595,63 @@ test('geocoding handles successful, empty, and API-error responses', async () =>
   await assert.rejects(() => geocodeLocation('Seattle', failed), /lookup failed/);
 });
 
+test('geocoding falls back to Photon when the primary provider is rate limited', async () => {
+  let attempts = 0;
+  const point = await geocodeLocation('Philadelphia, PA', async url => {
+    attempts += 1;
+    if (url.includes('nominatim')) return { ok: false, status: 429 };
+    return {
+      ok: true,
+      json: async () => ({
+        features: [{
+          properties: {
+            name: 'Philadelphia',
+            city: 'Philadelphia',
+            state: 'Pennsylvania',
+            countrycode: 'US'
+          },
+          geometry: { coordinates: [-75.1652, 39.9526] }
+        }]
+      })
+    };
+  });
+  assert.equal(attempts, 2);
+  assert.equal(point.label, 'Philadelphia, Pennsylvania, USA');
+  assert.equal(point.lat, 39.9526);
+  assert.equal(point.lng, -75.1652);
+});
+
+test('geocoding falls back to Photon when the browser blocks the primary request', async () => {
+  let attempts = 0;
+  const point = await geocodeLocation('Philadelphia, PA', async url => {
+    attempts += 1;
+    if (url.includes('nominatim')) throw new TypeError('Failed to fetch');
+    return {
+      ok: true,
+      json: async () => ({
+        features: [{
+          properties: {
+            name: 'Philadelphia',
+            city: 'Philadelphia',
+            state: 'Pennsylvania',
+            countrycode: 'US'
+          },
+          geometry: { coordinates: [-75.1652, 39.9526] }
+        }]
+      })
+    };
+  });
+  assert.equal(attempts, 2);
+  assert.equal(point.lat, 39.9526);
+  assert.equal(point.lng, -75.1652);
+});
+
 test('ambiguous geocoding asks for clarification', async () => {
   const ambiguous = async () => ({ ok: true, json: async () => [
     { lat: '1', lon: '1', display_name: 'Springfield A', importance: .5 },
     { lat: '2', lon: '2', display_name: 'Springfield B', importance: .49 }
   ] });
   await assert.rejects(() => geocodeLocation('Springfield', ambiguous), error => error.code === 'AMBIGUOUS_LOCATION');
-});
-
-test('every national resource has reviewed eligibility metadata and an official source', () => {
-  const national = resources.filter(resource => resource.scope !== 'location');
-  assert.equal(national.length, 52);
-  assert.equal(Object.keys(NATIONWIDE_ELIGIBILITY_PROFILES).length, national.length);
-  for (const resource of national) {
-    assert.ok(resource.eligibilityType, resource.id);
-    assert.ok(Array.isArray(resource.eligibilityRules), resource.id);
-    assert.ok(Array.isArray(resource.eligibilityQuestions), resource.id);
-    assert.ok(resource.officialSourceName, resource.id);
-    assert.match(resource.eligibilitySourceUrl, /^https:\/\//, resource.id);
-    assert.equal(resource.lastEligibilityVerified, '2026-07-29', resource.id);
-    assert.ok(['high', 'medium', 'low'].includes(resource.eligibilityConfidence), resource.id);
-    assert.equal(typeof resource.stateVariation, 'boolean', resource.id);
-    assert.equal(typeof resource.requiresOfficialConfirmation, 'boolean', resource.id);
-    assert.equal(typeof resource.manualReview, 'boolean', resource.id);
-  }
-});
-
-test('conditional nationwide quiz asks only questions relevant to selected needs', () => {
-  const foodQuestions = conditionalEligibilityQuestions(resources, { needs: ['food'] }).map(question => question.id);
-  const jobsQuestions = conditionalEligibilityQuestions(resources, { needs: ['jobs'] }).map(question => question.id);
-  assert.ok(foodQuestions.includes('pregnancyOrYoungChild'));
-  assert.equal(foodQuestions.includes('medicareCoverage'), false);
-  assert.ok(jobsQuestions.includes('employmentStatus'));
-  assert.equal(jobsQuestions.includes('pregnancyOrYoungChild'), false);
-});
-
-test('nationwide matcher uses cautious likely, possible, more-information, and unlikely labels', () => {
-  const marketplace = resources.find(resource => resource.id === 'healthcare-marketplace-application');
-  const locationIndependentMarketplace = { ...marketplace, stateVariation: false };
-  const possible = evaluateNationwideProgram(locationIndependentMarketplace, {
-    usResident: 'yes',
-    citizenshipStatus: 'citizen'
-  });
-  assert.equal(possible.label, 'Possible match');
-  const likely = evaluateNationwideProgram(locationIndependentMarketplace, {
-    usResident: 'yes',
-    citizenshipStatus: 'citizen',
-    incarcerated: 'no',
-    medicareCoverage: 'no'
-  });
-  assert.equal(likely.label, 'Likely match');
-  const unlikely = evaluateNationwideProgram(locationIndependentMarketplace, {
-    usResident: 'yes',
-    citizenshipStatus: 'citizen',
-    incarcerated: 'yes',
-    medicareCoverage: 'no'
-  });
-  assert.equal(unlikely.label, 'Unlikely match');
-  const directoryResult = evaluateNationwideProgram(
-    resources.find(resource => resource.id === 'findhelp'),
-    { state: 'WA' }
-  );
-  assert.equal(directoryResult.label, 'More information needed');
-  const matched = matchNationwidePrograms(resources, { needs: ['health'] });
-  assert.ok(matched.some(result => result.resource.id === 'healthcare-marketplace-application'));
-});
-
-test('location-dependent eligibility selects the exact state profile and stays cautious without one', () => {
-  const program = {
-    id: 'state-benefit',
-    name: 'State Benefit Program',
-    category: 'benefits',
-    scope: 'nationwide-online',
-    stateVariation: true,
-    sourceUrls: ['https://benefits.example.gov'],
-    eligibilitySourceUrl: 'https://benefits.example.gov/rules',
-    eligibilityByState: {
-      WA: {
-        rules: [{ field: 'incomeRange', operator: 'lte', value: 50000, label: 'Washington income limit' }],
-        sourceUrl: 'https://benefits.example.gov/wa',
-        lastVerified: '2026-07-20'
-      },
-      OR: {
-        rules: [{ field: 'incomeRange', operator: 'lte', value: 40000, label: 'Oregon income limit' }],
-        sourceUrl: 'https://benefits.example.gov/or',
-        lastVerified: '2026-07-20'
-      }
-    }
-  };
-  assert.deepEqual(locationContext('Seattle, WA 98101'), {
-    label: 'Seattle, WA 98101',
-    city: 'Seattle',
-    county: '',
-    state: 'WA',
-    stateName: 'Washington',
-    zip: '98101',
-    lat: null,
-    lng: null
-  });
-  const washington = eligibilityForLocation(program, 'Seattle, WA 98101');
-  assert.equal(washington.confirmed, true);
-  assert.equal(washington.rules[0].value, 50000);
-  assert.equal(washington.sourceUrl, 'https://benefits.example.gov/wa');
-  const missing = evaluateNationwideProgram(program, { incomeRange: '0-25000' });
-  assert.equal(missing.code, 'more-info');
-  const evaluated = evaluateNationwideProgram(program, {
-    state: 'WA',
-    incomeRange: '0-25000'
-  });
-  assert.equal(evaluated.code, 'likely');
-  assert.equal(evaluated.locationConfirmed, true);
-});
-
-test('location matching distinguishes city, county, ZIP, state, and out-of-area records', () => {
-  const local = {
-    name: 'King County Service',
-    scope: 'location',
-    city: 'Seattle',
-    county: 'King County',
-    state: 'WA',
-    zip: '98101',
-    serviceAreas: ['King County'],
-    serviceAreaZipPrefixes: ['981']
-  };
-  assert.equal(matchesUserLocation(local, '98109').code, 'zip');
-  assert.equal(matchesUserLocation(local, 'King County, WA').serves, true);
-  assert.equal(matchesUserLocation(local, 'Seattle, WA').serves, true);
-  assert.equal(matchesUserLocation(local, 'Portland, OR').code, 'out-of-area');
-});
-
-test('resource quality blocks generic and political results but keeps legitimate benefit offices', () => {
-  assert.equal(isGenericOrganizationName('Community service organization'), true);
-  for (const name of [
-    'Senator Jane Doe Town Hall',
-    'Member of Congress District Office',
-    'State Legislature Press Release',
-    'Candidate Campaign Office',
-    'Representative Constituent News'
-  ]) {
-    assert.equal(isDisallowedPoliticalResult({ name }), true, name);
-  }
-  assert.equal(isDisallowedPoliticalResult({ name: 'County Human Services Benefits Office' }), false);
-  assert.equal(isDisplayableResource({
-    id: 'office',
-    name: 'County Human Services Benefits Office',
-    category: 'benefits',
-    address: '1 Main St',
-    sourceUrls: ['https://county.example.gov/benefits'],
-    confidence: 0.9,
-    scope: 'location',
-    resultType: 'local-service'
-  }), true);
-});
-
-test('ambiguous national rules are exposed in the manual eligibility review queue', () => {
-  const queue = nationwideEligibilityReviewQueue(resources);
-  assert.ok(queue.some(item => item.resourceId === 'ssa-ssi-application-request'));
-  assert.ok(queue.some(item => item.resourceId === 'fema-disaster-assistance'));
-  assert.equal(queue.some(item => item.resourceId === '211'), false);
 });
 
 test('situation text extracts exact local time and ranks confirmed food availability first', () => {
@@ -947,6 +684,30 @@ test('situation text extracts exact local time and ranks confirmed food availabi
   assert.equal(ranked[0]._availabilityAtRequest.code, 'confirmed_available');
   assert.match(ranked[0]._rankExplanation, /confirmed available at the requested time/);
   assert.equal(ranked.find(resource => resource.id === 'closed')._availabilityAtRequest.code, 'confirmed_unavailable');
+});
+
+test('situation text extracts eligibility groups and ranking prioritizes matching requirements', () => {
+  const constraints = parseSituation('I am an uninsured low income college student looking for healthcare.');
+  assert.deepEqual(constraints.eligibilityTerms.sort(), ['low income', 'student', 'uninsured']);
+  const ranked = rankResources([
+    {
+      id: 'general',
+      name: 'General Clinic',
+      category: 'health',
+      services: ['health'],
+      description: 'General community care'
+    },
+    {
+      id: 'matching',
+      name: 'Student Access Clinic',
+      category: 'health',
+      services: ['health'],
+      whoItHelps: 'Uninsured low income student patients',
+      eligibilityStatus: 'open'
+    }
+  ], { categories: ['health'], constraints });
+  assert.equal(ranked[0].id, 'matching');
+  assert.match(ranked[0]._rankExplanation, /eligibility needs/);
 });
 
 test('a requested time uses the nearest date phrase in a multi-need situation', () => {
@@ -1113,6 +874,29 @@ test('live discovery tries both bounded endpoints and clearly fails when both fa
   assert.equal(attempts, 2);
 });
 
+test('live discovery combines successful results from multiple web searches', async () => {
+  let attempts = 0;
+  const fetcher = async url => {
+    attempts += 1;
+    const id = url.includes('kumi') ? 2 : 1;
+    return {
+      ok: true,
+      json: async () => ({
+        elements: [{
+          id,
+          type: 'node',
+          lat: 47.6 + id / 100,
+          lon: -122.3,
+          tags: { name: `Resource ${id}`, amenity: 'food_bank' }
+        }]
+      })
+    };
+  };
+  const resources = await fetchNearbyResources({ lat: 47.6, lng: -122.3, fetcher });
+  assert.equal(attempts, 2);
+  assert.deepEqual(resources.map(resource => resource.name).sort(), ['Resource 1', 'Resource 2']);
+});
+
 test('configured Places enrichment preserves official facts and flags conflicts', async () => {
   assert.equal(placesApiKey({ querySelector: () => ({ content: ' configured-key ' }) }), 'configured-key');
   let unconfiguredCalls = 0;
@@ -1178,31 +962,6 @@ test('helper plan supports add, status, notes, provider questions, remove, and c
   assert.equal(questioned[0].questions, 'Is Tuesday available?');
   assert.equal(removePlanResource(questioned, 'a').length, 0);
   assert.deepEqual(clearPlan(), { plan: [], intake: {} });
-});
-
-test('helper plan snapshots retain the facts needed after navigation or refresh', () => {
-  const [snapshot] = addPlanResource([], {
-    id: 'clinic',
-    name: 'Community Clinic',
-    category: 'health',
-    services: ['health'],
-    address: '100 Main St',
-    distance: 1.2,
-    hours: 'Monday 9 a.m.-3 p.m.',
-    weeklyHours: { monday: [{ open: '09:00', close: '15:00' }] },
-    hoursLastVerified: '2026-07-28',
-    applicationMethods: ['online', 'phone'],
-    registrationUrl: 'https://official.example/apply',
-    appointmentOnly: true,
-    accessibility: ['Wheelchair accessible'],
-    requiredDocuments: ['Photo ID']
-  });
-  assert.equal(snapshot.address, '100 Main St');
-  assert.equal(snapshot.distance, 1.2);
-  assert.equal(snapshot.weeklyHours.monday[0].open, '09:00');
-  assert.deepEqual(snapshot.applicationMethods, ['online', 'phone']);
-  assert.equal(snapshot.appointmentOnly, true);
-  assert.deepEqual(snapshot.requiredDocuments, ['Photo ID']);
 });
 
 test('assistant routes to modular agents and respects mode limits', () => {
@@ -1317,58 +1076,51 @@ test('eligibility records are stored per organization and program and export cle
   assert.match(csv, /"U\.S\. Department of Labor","Job Corps"/);
 });
 
-test('page routes keep Local Help and Nationwide Help stable and retire Action Plan URLs', () => {
-  assert.equal(hashForPage('find'), '#/find-help');
-  assert.equal(hashForPage('nationwide'), '#/nationwide');
-  assert.equal(pageFromHash('#/find-help/results'), 'find');
-  assert.equal(pageFromHash('#/nationwide/quiz'), 'nationwide');
-  assert.equal(pageFromHash('#/action-plan'), 'home');
-  assert.equal(pageFromHash('#/unknown'), 'home');
-  assert.equal(isCurrentPage('find', 'find'), true);
-  assert.equal(isCurrentPage('find', 'nationwide'), false);
-});
-
-test('active navigation renders an accessible non-color-only current-page state', async () => {
-  const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-  const css = await readFile(new URL('../css/styles.css', import.meta.url), 'utf8');
-  assert.match(appSource, /aria-current="page"/);
-  assert.match(appSource, /isCurrentPage\(state\.page, page\)/);
-  assert.match(css, /\.nav-links button\[aria-current="page"\]/);
-  assert.match(css, /box-shadow:\s*inset 0 -3px 0/);
-  assert.match(css, /\.nav-links button\[aria-current="page"\]::after/);
-  const modeHandler = appSource.slice(
-    appSource.indexOf("if (target.matches('[data-mode]'))"),
-    appSource.indexOf("if (target.matches('[data-switch-mode]'))")
-  );
-  assert.doesNotMatch(modeHandler, /setPageRoute\('home'\)/);
-});
-
-test('desktop and mobile navigation retain Home, Local, Nationwide, Eligibility, and Saved', async () => {
-  const [appSource, css] = await Promise.all([
-    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
-    readFile(new URL('../css/styles.css', import.meta.url), 'utf8')
-  ]);
-  const headerSource = appSource.slice(appSource.indexOf('function header()'), appSource.indexOf('function communityLink()'));
-  for (const route of ['home', 'find', 'nationwide', 'eligibility', 'saved']) {
-    assert.match(headerSource, new RegExp(`navButton\\('${route}'`));
-  }
-  assert.match(css, /\.nav-links\.open\s*\{\s*display:\s*grid/);
-  assert.match(css, /\.mobile-menu\s*\{[\s\S]*display:\s*block/);
-  assert.match(headerSource, /mode-chip/);
-});
-
-test('helper primary workflow is concise, advanced details collapse, and empty plans stay hidden', async () => {
-  const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-  const intakeSource = appSource.slice(appSource.indexOf('function helperIntake()'), appSource.indexOf('function findPage()'));
-  for (const field of ['serviceCategories', 'location', 'safetyTonight', 'ageGroup', 'childrenInvolved', 'transportation', 'phoneAccess', 'preferredLanguage']) {
-    assert.match(intakeSource, new RegExp(field));
-  }
-  assert.match(intakeSource, /<details class="helper-more">/);
-  assert.match(intakeSource, /tr\('moreDetails'\)/);
-  assert.match(intakeSource, /data-helper-search/);
-  const planSource = appSource.slice(appSource.indexOf('function planPanel()'), appSource.indexOf('function planItem('));
-  assert.match(planSource, /if \(!state\.helperPlan\.length\) return ''/);
-  assert.doesNotMatch(planSource, /plan-actions|planStorageWarning|helperNeeds/);
+test('decision planning respects distance, budget, accessibility, and reusable documents', () => {
+  const base = {
+    category: 'food',
+    services: ['food'],
+    lastVerified: '2026-07-28',
+    verificationPeriodDays: 90,
+    applicationMethods: ['inPerson'],
+    requiredDocuments: ['Proof of address'],
+    weeklyHours: {
+      monday: [{ open: '00:00', close: '24:00' }],
+      tuesday: [{ open: '00:00', close: '24:00' }],
+      wednesday: [{ open: '00:00', close: '24:00' }],
+      thursday: [{ open: '00:00', close: '24:00' }],
+      friday: [{ open: '00:00', close: '24:00' }],
+      saturday: [{ open: '00:00', close: '24:00' }],
+      sunday: [{ open: '00:00', close: '24:00' }]
+    }
+  };
+  const plan = buildDecisionPlan([
+    { ...base, id: 'near', name: 'Near Pantry', distance: 1, accessibility: ['Wheelchair accessible'] },
+    { ...base, id: 'far', name: 'Far Pantry', distance: 12, accessibility: ['Wheelchair accessible'] },
+    { ...base, id: 'unknown-access', name: 'Unknown Access', distance: 2, accessibility: [] }
+  ], {
+    transportation: 'walking',
+    maxDistance: 5,
+    walkingLimit: 3,
+    transportationBudget: 0,
+    wheelchairAccessible: true
+  }, { now: new Date('2026-07-28T12:00:00Z') });
+  assert.ok(plan.steps.some(step => step.type === 'documents'));
+  assert.ok(plan.steps.some(step => step.resourceId === 'near'));
+  assert.equal(plan.mode, 'self');
+  assert.equal(plan.steps.at(-1).type, 'documents');
+  const helperPlan = buildDecisionPlan([
+    { ...base, id: 'near', name: 'Near Pantry', phone: '206-555-0100', distance: 1, accessibility: ['Wheelchair accessible'] }
+  ], {
+    transportation: 'walking',
+    maxDistance: 5
+  }, { now: new Date('2026-07-28T12:00:00Z'), mode: 'helper' });
+  assert.equal(helperPlan.steps[0].type, 'documents');
+  assert.equal(helperPlan.steps[1].type, 'phone');
+  assert.match(helperPlan.explanation, /provider confirmation calls/);
+  assert.deepEqual(plan.excluded.map(item => item.resourceId).sort(), ['far', 'unknown-access']);
+  assert.match(plan.explanation, /No step guarantees/);
+  assert.equal(normalizePlanConstraints({ maxDistance: -1 }).maxDistance, 10);
 });
 
 test('critical UI copy and privacy constraints are present', async () => {
@@ -1378,23 +1130,6 @@ test('critical UI copy and privacy constraints are present', async () => {
   assert.match(locale, /Help someone find support\./);
   assert.match(locale, /Only enter information you have permission to use/);
   assert.doesNotMatch(locale, /Social Security number["']?\s*[:=]\s*['"]/i);
-});
-
-test('nationwide quiz replaces the retired plan without persisting private answers', async () => {
-  const [appSource, locale, worker] = await Promise.all([
-    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
-    readFile(new URL('../js/localization.js', import.meta.url), 'utf8'),
-    readFile(new URL('../service-worker.js', import.meta.url), 'utf8')
-  ]);
-  assert.match(locale, /nationwideTitle: 'Nationwide Help'/);
-  assert.doesNotMatch(locale, /Nationwide Online Resources/);
-  assert.match(appSource, /tr\('quizTitle'\)/);
-  assert.match(appSource, /tr\('quizClear'\)/);
-  assert.match(appSource, /conditionalEligibilityQuestions[\s\S]+?slice\(0, 8\)/);
-  assert.match(appSource, /tr\('officialEligibilitySource'\)/);
-  assert.doesNotMatch(appSource, /persist\([^,\n]+,\s*state\.nationwideQuiz/);
-  assert.doesNotMatch(worker, /decision-plan-service/);
-  await assert.rejects(readFile(new URL('../js/services/decision-plan-service.js', import.meta.url), 'utf8'));
 });
 
 test('responsive CSS includes 320-friendly, tablet, desktop, reduced-motion, and print rules', async () => {
@@ -1445,7 +1180,6 @@ test('assistant understands multilingual categories, locations, and distinct int
   assert.equal(locationFromMessage('Find food near Seattle, WA'), 'Seattle, WA');
   assert.equal(assistantIntent('What time are you open?'), 'hours');
   assert.equal(assistantIntent('How do I apply?'), 'registration');
-  assert.equal(assistantIntent('Give me walking directions'), 'directions');
 });
 
 test('assistant language requests are not mistaken for locations', () => {
@@ -1556,64 +1290,6 @@ test('assistant asks specific follow-ups and does not repeat unrelated answers',
     translate
   });
   assert.notEqual(hours.text, registration.text);
-});
-
-test('assistant grounds multilingual save and call follow-ups in prior recommendations', () => {
-  const fixture = [
-    {
-      id: 'pantry-one',
-      name: 'First Neighborhood Pantry',
-      category: 'food',
-      services: ['food'],
-      address: '1 Main St, Seattle, WA 98101',
-      serviceAreas: ['Seattle'],
-      phone: '206-555-0101',
-      sourceUrls: ['https://one.example.org'],
-      confidence: 0.9,
-      distance: 1
-    },
-    {
-      id: 'pantry-two',
-      name: 'Second Neighborhood Pantry',
-      category: 'food',
-      services: ['food'],
-      address: '2 Main St, Seattle, WA 98101',
-      serviceAreas: ['Seattle'],
-      phone: '206-555-0102',
-      sourceUrls: ['https://two.example.org'],
-      confidence: 0.9,
-      distance: 2
-    }
-  ];
-  const first = answerGroundedAssistant({
-    message: 'Necesito comida',
-    selectedLanguage: 'es',
-    currentLocation: 'Seattle, WA',
-    resources: fixture,
-    translate
-  });
-  const save = answerGroundedAssistant({
-    message: 'Guarda la opción 2',
-    selectedLanguage: 'es',
-    currentLocation: 'Seattle, WA',
-    resources: fixture,
-    context: first.context,
-    selectedResource: fixture[0],
-    translate
-  });
-  assert.equal(save.action.type, 'save');
-  assert.equal(save.action.resourceId, first.recommendations[1].id);
-  const chineseSave = answerGroundedAssistant({
-    message: '收藏第二个',
-    selectedLanguage: 'zh',
-    currentLocation: 'Seattle, WA',
-    resources: fixture,
-    context: first.context,
-    translate
-  });
-  assert.equal(chineseSave.action.resourceId, first.recommendations[1].id);
-  assert.equal(assistantIntent('收藏第二个'), 'save');
-  assert.equal(assistantIntent('请致电第一个'), 'call');
 });
 
 test('local eligibility requires both a matching service area and official rules', () => {
@@ -1803,7 +1479,7 @@ test('eligibility fallback uses the exact required disclosure in the interface',
 });
 
 test('nationwide online resources are separated from local results and carry actionable details', () => {
-  assert.ok(nationwideResources.length >= 40);
+  assert.ok(nationwideResources.length >= 20);
   assert.ok(nationwideResources.every(resource => resource.scope === 'nationwide-online'));
   assert.ok(nationwideResources.every(resource => !resource.requiresLocalProvider));
   assert.ok(nationwideResources.every(resource => resource.applicationSteps?.length >= 3));
@@ -1811,16 +1487,10 @@ test('nationwide online resources are separated from local results and carry act
   assert.ok(nationwideResources.every(resource => resource.lastVerified));
   assert.ok(nationwideResources.every(resource => resource.eligibilitySourceUrl?.startsWith('https://')));
   assert.ok(nationwideResources.every(resource => resource.applicationLinks?.some(link => link.url?.startsWith('https://'))));
-  assert.ok(nationwideResources.every(resource => resource.nationwideAvailability));
-  assert.ok(nationwideResources.every(resource => resource.eligibilitySummary));
-  assert.ok(nationwideResources.every(resource => Array.isArray(resource.requiredDocuments)));
-  assert.ok(nationwideResources.every(resource => resource.applicationLinks.every(link => validateRegistrationLink(link.url).valid)));
   assert.ok(nationwideResources.filter(resource => resource.eligibilityStatus === 'structured').length >= 8);
   assert.ok(resources.filter(resource => resource.scope === 'location').every(resource => !resource.onlineOnly));
   assert.ok(resources.some(resource => resource.scope === 'provider-directory'));
-  for (const category of ['education', 'jobs', 'legal', 'health', 'mental', 'benefits', 'shelter', 'food', 'veteran', 'disability', 'immigration', 'family', 'internet']) {
-    assert.ok(nationwideResources.some(resource => resource.category === category || resource.services.includes(category)), category);
-  }
+  assert.ok(nationwideResources.some(resource => resource.category === 'education'));
 });
 
 test('verified food programs include distribution schedules and short re-verification periods', () => {
@@ -1836,16 +1506,15 @@ test('verified food programs include distribution schedules and short re-verific
   }
 });
 
-test('search UI keeps Call 211 easy to reach and does not warn when stored fallback exists', async () => {
+test('search UI exposes one Call 211 action and does not warn when stored fallback exists', async () => {
   const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-  assert.ok((appSource.match(/href="tel:211"/g) || []).length >= 1);
-  assert.match(appSource, /class="header-211"/);
+  assert.equal((appSource.match(/href="tel:211"/g) || []).length, 1);
   assert.doesNotMatch(appSource, /state\.errorKey\s*=\s*['"]searchError['"]/);
   assert.match(appSource, /staticMatches\(\)\.length/);
   assert.match(appSource, /void searchNearby\(\)/);
 });
 
-test('only the verified 988 crisis number is present and nationwide matches are explicitly non-guaranteed', async () => {
+test('only the verified 988 crisis number is present and completion estimates are explicitly non-guaranteed', async () => {
   const paths = [
     '../js/app.js',
     '../js/localization.js',
@@ -1856,22 +1525,36 @@ test('only the verified 988 crisis number is present and nationwide matches are 
   assert.doesNotMatch(combined, /\b911\b/);
   assert.match(combined, /988 Suicide & Crisis Lifeline/);
   const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-  const locale = await readFile(new URL('../js/localization.js', import.meta.url), 'utf8');
-  assert.match(locale, /This is a preliminary match\. The program makes the final eligibility decision\./);
-  assert.match(locale, /Only the organization can confirm eligibility/);
+  assert.doesNotMatch(appSource, /completionConfidence/);
+  assert.match(appSource, /decisionWhySelected/);
+  assert.match(appSource, /planNoGuarantee/);
 });
 
-test('home page implementation does not render preloaded resource cards', async () => {
+test('home page is a mission page and sends searches to Local Help', async () => {
   const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   const homeFunction = appSource.slice(appSource.indexOf('function homePage()'), appSource.indexOf('function filtersPanel()'));
   assert.doesNotMatch(homeFunction, /resourceCard\(/);
-  assert.doesNotMatch(homeFunction, /searchBox\(/);
-  assert.doesNotMatch(homeFunction, /helperIntake\(/);
-  assert.match(homeFunction, /tr\('homeLocalAction'\)/);
+  assert.match(homeFunction, /missionTitle/);
+  assert.match(homeFunction, /data-page="find"/);
   assert.match(appSource, /<select id="needSelect"/);
 });
 
-test('search UI requires both intake fields, paginates, and preserves saved snapshots', async () => {
+test('nationwide quiz asks conditional short questions and removes clear eligibility failures', () => {
+  assert.ok(nationwideQuizQuestions.every(question => ['multi', 'select', 'yesNo'].includes(question.type)));
+  const lifeline = nationwideResources.find(resource => resource.id === 'lifeline-national-verifier');
+  const matching = evaluateNationwideResources([lifeline], {
+    needs: ['internet'],
+    lifelinePath: 'income'
+  });
+  const failing = evaluateNationwideResources([lifeline], {
+    needs: ['internet'],
+    lifelinePath: 'neither'
+  });
+  assert.equal(matching[0]?.status, 'likely');
+  assert.equal(failing.length, 0);
+});
+
+test('search UI requires both intake fields, paginates without a 50-record cap, and hides stale saved cards', async () => {
   const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   assert.match(appSource, /name="location"[^>]+required/);
   assert.match(appSource, /name="need"[^>]+required/);
@@ -1881,9 +1564,31 @@ test('search UI requires both intake fields, paginates, and preserves saved snap
   assert.match(appSource, /data-load-more/);
   assert.doesNotMatch(appSource, /\.slice\(0,\s*50\)/);
   const savedFunction = appSource.slice(appSource.indexOf('function savedPage()'), appSource.indexOf('function privacyPage()'));
-  assert.match(savedFunction, /state\.savedResources/);
-  assert.match(savedFunction, /state\.saved\.has/);
-  assert.doesNotMatch(savedFunction, /resourceIsFresh/);
+  assert.match(savedFunction, /resourceIsFresh/);
+  assert.match(savedFunction, /savedNeedsVerification/);
+});
+
+test('every submitted search starts a new request generation so repeated web searches can complete', async () => {
+  const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(appSource, /activeSearchRequestId:\s*0/);
+  assert.match(appSource, /const requestId = state\.activeSearchRequestId \+ 1/);
+  assert.match(appSource, /searchCoordinator\.run\(`\$\{key\}:\$\{requestId\}`/);
+  assert.match(appSource, /state\.activeSearchRequestId !== requestId/);
+});
+
+test('live discovery is cached by area so changing categories does not require another provider request', async () => {
+  const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(appSource, /coordinateCacheKey\(point,\s*'all',\s*radius\)/);
+  assert.match(appSource, /writeCachedSearch\(updatedCache,\s*canonicalKey,\s*completeDiscovery\)/);
+});
+
+test('storage failure notice is limited to the privacy page and server cache persists area searches', async () => {
+  const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  const serverSource = await readFile(new URL('../server.js', import.meta.url), 'utf8');
+  assert.match(appSource, /state\.storageWarning && state\.page === 'privacy'/);
+  assert.match(serverSource, /\.bridgeaid-search-cache\.json/);
+  assert.match(serverSource, /7 \* 24 \* 60 \* 60 \* 1000/);
+  assert.match(serverSource, /const savedArea = cached\(areaKey\)/);
 });
 
 test('resource cards expose category text and Last verified without visible source lists', async () => {

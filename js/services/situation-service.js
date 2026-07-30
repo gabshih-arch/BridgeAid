@@ -204,6 +204,15 @@ export function parseSituation(text, options = {}) {
     walkInOnly: appointmentRestriction || /\bwalk[- ]?in\b/i.test(normalized),
     age,
     householdSize,
+    eligibilityTerms: [
+      /\b(senior|older adult|elderly|65\+?|adulto mayor)\b|老年|长者/i.test(normalized) ? 'senior' : '',
+      /\b(student|college|university)\b|学生|estudiante/i.test(normalized) ? 'student' : '',
+      /\b(immigrant|refugee|asylum|undocumented)\b|移民|难民|inmigrante|refugiado/i.test(normalized) ? 'immigrant' : '',
+      /\b(veteran|military|service member)\b|退伍军人|veterano/i.test(normalized) ? 'veteran' : '',
+      /\b(uninsured|no insurance|without insurance)\b|无保险|sin seguro/i.test(normalized) ? 'uninsured' : '',
+      /\b(low income|limited income|cannot afford)\b|低收入|bajos ingresos/i.test(normalized) ? 'low income' : '',
+      /\b(family|children|child|parent)\b|家庭|儿童|familia|niñ[oa]/i.test(normalized) ? 'family' : ''
+    ].filter(Boolean),
     priorities: [
       /\bfree|no cost|cannot pay\b/i.test(normalized) ? 'free' : '',
       /\bclosest|nearest\b/i.test(normalized) ? 'nearest' : '',

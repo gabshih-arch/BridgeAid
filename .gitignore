@@ -1,0 +1,4 @@
+.env
+.DS_Store
+.bridgeaid-search-cache.json
+.bridgeaid-search-cache.json.tmp

@@ -42,12 +42,10 @@ The implementation kept the no-build static architecture and existing resource r
 9. **Administration foundation** — added a database migration, authorization guard, audited admin action model, and retryable background-job model without exposing a public dashboard.
 10. **Hardening** — added deterministic tests, HTML escaping, safe links, phone sanitization, local-storage failure handling, offline states, and responsive browser checks.
 11. **Local action paths** — added verified Seattle-area programs with structured local eligibility, full addresses, required documents, exceptions, deadlines, application steps, and direct official actions.
-12. **Nationwide search and decision intelligence** — added five-result U.S. autocomplete, normalized search signatures, uncapped paginated results, stale-saved-result blocking, coverage-gap discovery jobs, nationwide/local-provider separation, and Education and Scholarships.
+12. **Nationwide search and decision intelligence** — added five-result U.S. autocomplete, normalized search signatures, uncapped paginated results, stale-saved-result blocking, coverage-gap discovery jobs, nationwide/local-provider separation, Education and Scholarships, and constraint-aware action plans.
 13. **Exact-situation ranking** — parses requested service, local date/time, urgency, distance, transportation, no-ID, appointment, accessibility, age, and household constraints; verified exact-time availability changes ranking and is explained on every result.
 14. **Program eligibility operations** — stores eligibility per organization and program, distinguishes pending/review/no-public-rules/technical-failure states, queues official-source research, and provides a CSV administrative export while keeping the application database authoritative.
 15. **Expanded national actions** — the nationwide catalog now includes more than twenty verified, actionable applications, assessments, claims, courses, searches, and counseling pathways across the requested categories.
-16. **Shared local search and short national screening** — self mode, helper mode, autocomplete refreshes, and GPS now use one validated Local Help workflow. Nationwide Help includes an optional, conditional, at-most-eight-question preliminary matcher across all 52 national entries, including 10 provider directories.
-17. **Location-aware results and durable saved resources** — restored direct Home, Local Help, Nationwide Help, Eligibility, and Saved navigation; added state/county/city/ZIP service-area matching; retained complete saved-resource snapshots; simplified helper cards and intake; completed EN/ES/ZH interface coverage; introduced the BridgeAid SVG mark; grounded BridgeAI save/call/directions follow-ups; and blocked generic or political search results.
 
 ## User modes
 
@@ -65,14 +63,15 @@ Resource actions prioritize call, walking directions, and official sources. User
 
 ### Helper mode
 
-Helper mode uses the heading “Help someone find support.” Need and city/ZIP are the main required inputs. Safety, age, children, transportation, phone access, and language stay visible; less common constraints are under “More details.” The intake does not request a name or highly sensitive identifiers. Location autocomplete is shared with self mode.
+Helper mode uses the heading “Help someone find support.” Service category, immediate need, and location are visibly required. Other constraints remain optional, and the intake does not request a name or highly sensitive identifiers. Location autocomplete is shared with self mode.
 
 The helper plan supports:
 
 - Selecting and removing resources
+- Comparing up to three resources
 - Status: Not contacted, Called, Confirmed, or Unavailable
 - A short local note
-- Phone, directions, eligibility summary, and a collapsed details section
+- Phone, official link, directions, eligibility summary, registration information, and documents
 - Plain-text copy
 - Printing with `window.print()`
 - Clearing the complete helper intake and plan
@@ -81,11 +80,7 @@ The safety-today response does not hide ordinary resources. BridgeAid keeps 211 
 
 ## BridgeAI architecture
 
-Users see one BridgeAI assistant. The browser sends the latest message and
-minimal page context to `POST /api/chat`. The server uses the OpenAI Responses
-API with Structured Outputs to detect language, intent, category, time,
-urgency, and location, then validates every returned resource ID against
-quality-checked BridgeAid data:
+Users see one BridgeAI assistant. `js/services/grounded-assistant.js` detects the latest-message language, intent, category, and location; remembers conversation context; and recommends only stored or live sourced records:
 
 ```text
 BridgeAI
@@ -96,18 +91,11 @@ BridgeAI
 └── Internet Discovery foundation
 ```
 
-The API key remains server-side. Provider requests use `store: false` and a
-bounded list of verified public resource facts. Unknown IDs are rejected, and
-provider failures show a localized safe error rather than falling back to
-keyword-based claims. Helper notes, raw quiz answers, and exact GPS coordinates
-are not sent. See `docs/CHATBOT_PROVIDER.md` for the complete data boundary.
+The current browser implementation is deterministic and source-bound; it does not call a generative AI API. It only reuses cached or curated records while they remain inside their approved verification period. Expired records are hidden and queued for re-verification, and missing facts are never invented.
 
 Relevant files:
 
-- `js/services/chat-api-service.js`
-- `server/index.js`
-- `server/services/chat-service.js`
-- `server/services/openai-chat-provider.js`
+- `js/services/grounded-assistant.js`
 - `js/services/location-service.js`
 - `js/services/schedule-service.js`
 - `js/services/eligibility-service.js`
@@ -122,12 +110,6 @@ Relevant files:
 `normalizeResource()` keeps older records usable while supporting structured fields such as organization/program names, coordinates, schedules, local eligibility rules, documents, accessibility, languages, transportation, source URLs, verification status, and conflicts. Confidence scores are not displayed.
 
 The existing national records remain in `data/resources.js`.
-
-### Location-dependent eligibility
-
-`js/services/location-eligibility-service.js` turns a city, county, state, ZIP code, geocoder result, or session-only GPS reverse-geocode into one shared location context. Local results must match a published city/county/ZIP/state service area (or originate from the active nearby discovery result). Nationwide programs marked `stateVariation` use `eligibilityByState` profiles when an exact state profile and official source are available; otherwise BridgeAid reports that location-specific rules still need confirmation. The source fields that establish this are `eligibilitySourceUrl`, per-state `sourceUrl`, `lastEligibilityVerified`, `serviceAreas`, `serviceAreaZipPrefixes`, and `serviceAreaZipRanges`.
-
-`js/services/resource-quality-service.js` rejects unnamed and generic organizations, elected-official/campaign/news results, records without traceable sources, records without a usable service area, and records without a numeric confidence value. Legitimate government benefit-administration offices remain allowed.
 
 ### Cache-first search
 
@@ -183,15 +165,13 @@ BridgeAid may store these values in the current browser profile:
 | `bridgeaid-helper-plan` | Selected resources, status, and notes | Clear this plan or Privacy page |
 | `bridgeaid-resource-cache-v12` | Faster repeated/offline searches | Privacy page |
 | `bridgeaid-saved-searches` | Recent general search locations | Privacy page |
-| `ba-saved` | Saved resource identifiers | Saved page or clear site data |
-| `bridgeaid-saved-resource-snapshots` | Complete saved cards so they survive refresh and search changes | Saved page or clear site data |
+| `ba-saved` | Saved resource identifiers | Clear site data |
 | `ba-lang` | Language preference | Clear site data |
 
 Not stored by default:
 
 - Exact GPS coordinates
 - Eligibility answers
-- Nationwide quiz answers
 - Names of assisted people
 - Social Security numbers
 - Medical-record numbers
@@ -204,11 +184,7 @@ Browser storage is not encrypted and is not a secure case-management system. Any
 
 ## Administrative and backend security
 
-No administrative UI is shipped publicly because the repository has no
-authentication provider. The Node runtime serves the application and BridgeAI
-endpoint only. The future administrative model in
-`server/services/admin-service.js` rejects unauthenticated and non-admin
-sessions and records audited changes.
+No administrative UI is shipped publicly because the repository has no authentication provider or backend runtime. The future server model in `server/services/admin-service.js` rejects unauthenticated and non-admin sessions and records audited changes. `server/services/background-job-service.js` models bounded retries and failure history.
 
 Before production administration can be enabled, implement:
 
@@ -224,32 +200,34 @@ Do not add a client-side “admin password”; it would not secure the dashboard
 
 ## Environment variables
 
-BridgeAI requires a server-side OpenAI API key in production. `.env.example`
-documents:
+The core search requires no secrets. The local Node server proxies public
+geocoding and OpenStreetMap discovery so browser CORS and provider rate limits
+do not break the interface.
 
-- `OPENAI_API_KEY`
-- `OPENAI_CHAT_MODEL`
-- `OPENAI_CHAT_TIMEOUT_MS`
-- `CHAT_RATE_LIMIT_PER_MINUTE`
+Successful area searches are saved in `.bridgeaid-search-cache.json` for seven
+days. A repeated search for the same coordinates and radius reads the saved
+batch immediately; a new area performs provider discovery and then persists the
+result. The file contains public resource listings, not user eligibility
+answers or private intake notes.
+
+Copy `.env.example` to `.env` only when optional provider access is needed.
+`GOOGLE_MAPS_API_KEY` enables Google Places Text Search (New); keep the key on
+the server and never add it to `index.html` or browser JavaScript.
+
+- `GOOGLE_MAPS_API_KEY`
 - `PORT`
-
-- `DATABASE_URL`
-- `SESSION_SECRET`
-- `ADMIN_IDENTITY_PROVIDER_ISSUER`
-- `ADMIN_IDENTITY_PROVIDER_CLIENT_ID`
-- `ADMIN_IDENTITY_PROVIDER_CLIENT_SECRET`
-- `GEOCODING_API_KEY`
-- `VERIFICATION_PROVIDER_API_KEY`
 
 Never put these values in `js/`, `index.html`, or another browser-delivered file.
 
 ## Run locally
 
-Set `OPENAI_API_KEY` in the server environment to enable BridgeAI, then run:
+Start the local search server:
 
 ```bash
 npm start
 ```
+
+Then open `http://localhost:8080`.
 
 On Windows systems that block PowerShell script shims, use:
 
@@ -273,7 +251,7 @@ or:
 node --test
 ```
 
-The deterministic suite contains more than 110 checks covering:
+The deterministic suite contains 100 checks covering:
 
 - Mode validation, persistence, switching, and location preservation
 - Storage corruption and blocked-storage behavior
@@ -291,9 +269,6 @@ The deterministic suite contains more than 110 checks covering:
 - HTML escaping, URL safety, and phone sanitization
 - Helper plan creation, status, notes, removal, and clearing
 - Mode-aware orchestration
-- Shared self/helper/GPS local-search request handling
-- Complete eligibility metadata for all nationwide resources, conditional quiz questions, cautious matching labels, state-specific profile selection, and the manual-review queue
-- City/county/state/ZIP location matching, generic-name rejection, political-result exclusion, durable saved snapshots, and multilingual assistant actions
 - Server-side admin authorization and audit history
 - Background-job retries
 - Required UI/privacy copy and responsive CSS
@@ -303,18 +278,15 @@ The deterministic suite contains more than 110 checks covering:
 1. Clear this site’s local browser data and reload. Confirm the mode selector appears.
 2. Choose “I need help,” reload, and confirm the choice persists.
 3. Enter a general location, switch to helper mode, switch back, and confirm the location remains.
-4. Confirm the Home page is informational and has clear links to Local Help and Nationwide Help, with no search form or preloaded resources.
-5. Open Local Help in self mode and confirm need and location are required. Switch to helper mode and complete only location and one support type.
+4. Confirm the home page shows no preloaded resources, immediate need and location are required, and the selector follows the documented service order.
+5. Switch to helper mode and complete only immediate need and location.
 6. Choose “Not safe tonight” and confirm the general safety notice appears without hiding resources.
-7. Add a resource to the helper plan, update status, add a note, copy, print, remove, and clear.
+7. Add a resource to the plan, compare resources, update status, add a note, copy, print, remove, and clear.
 8. Search 98101 with Financial Assistance and Benefits, then open the Seattle Utility Discount Program eligibility and registration workflows. Confirm the exact local rules, documents, deadline, official actions, and verified date are shown.
 9. Disable the network and repeat a previously cached search. Confirm only still-current verified records remain and expired records are not shown.
 10. Test keyboard-only navigation, visible focus, 200% browser zoom, and a screen reader.
 11. Test widths of 320 px, 768 px, and desktop.
-12. Open Nationwide Help, complete and skip quiz questions, confirm the four cautious match labels and official-source links, then clear or restart the quiz.
-13. Inspect the console during critical workflows and confirm there are no uncaught errors.
-14. Save a local and a nationwide result, reload, switch modes and pages, and confirm both cards remain until individually removed or “Clear all saved” is confirmed.
-15. Change the language to Spanish and Simplified Chinese and check Home, Local Help, helper intake/cards, Nationwide Help, Saved, quiz, eligibility explanations, and BridgeAI.
+12. Inspect the console during critical workflows and confirm there are no uncaught errors.
 
 Automated in-app browser verification was performed at 320 px, 768 px, and 1440 px. It confirmed no horizontal overflow, 44-pixel interactive targets, persistent mode switching, location preservation, helper-plan creation/status/note/clear workflows, and no console errors.
 
@@ -336,7 +308,7 @@ Translations are interface summaries, not replacements for official legal or eli
 
 - Live Nominatim and Overpass calls still run in the browser. A production deployment should proxy and rate-limit them server-side.
 - OpenStreetMap coverage, hours, phone numbers, and websites vary by area.
-- Nationwide records all carry eligibility type, questions, rules, official source, verification date, confidence, notes, variation flags, and manual-review status. Many complex programs intentionally remain “More information needed” because a short quiz cannot safely resolve official discretion, state rules, medical decisions, work credits, funding, or inventory.
+- The structured schedule and eligibility services are ready for verified records, but existing legacy records generally contain prose rather than machine-readable rules.
 - No generative model or official-page extraction provider is configured.
 - No background worker executes queued jobs.
 - No persistent server database is connected.

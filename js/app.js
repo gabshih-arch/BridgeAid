@@ -1,9 +1,10 @@
 import {
   categories as legacyCategories,
   keywordMap,
-  resources as sourceResources
-} from '../data/resources.js?v=16';
-import { translate, detectMessageLanguage } from './localization.js?v=17';
+  resources as sourceResources,
+  nationwideResources
+} from '../data/resources.js?v=12';
+import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=12';
 import {
   safeStorageGet,
   safeStorageSet,
@@ -25,14 +26,13 @@ import {
   resourceIsFresh,
   freshResources,
   searchSignature
-} from './services/resource-service.js?v=16';
+} from './services/resource-service.js?v=12';
 import {
   geocodeLocation,
-  reverseGeocodeLocation,
   fetchNearbyResources,
   geocodeResourceAddresses,
   suggestLocations
-} from './services/location-service.js?v=16';
+} from './services/location-service.js?v=12';
 import {
   formatScheduleTime,
   resourceScheduleState,
@@ -45,16 +45,21 @@ import {
 } from './services/places-enrichment-service.js';
 import {
   createRequestCoordinator,
-  memoizeByKey
+  memoizeByKey,
+  storedFirstResponse
 } from './services/performance-service.js';
 import {
   localProgramForResource,
   localEligibilityQuestions,
   evaluateLocalEligibility,
   servesLocation
-} from './services/local-eligibility-service.js?v=16';
+} from './services/local-eligibility-service.js?v=12';
 import { registrationGuidance } from './services/registration-service.js';
-import { requestBridgeAI, ChatApiError } from './services/chat-api-service.js?v=17';
+import {
+  answerGroundedAssistant,
+  assistantCategory,
+  locationFromMessage
+} from './services/grounded-assistant.js?v=12';
 import {
   createCorrectionReport,
   queueCorrection,
@@ -67,32 +72,15 @@ import {
   updatePlanStatus,
   updatePlanNote,
   updatePlanQuestions,
-  removePlanResource
+  removePlanResource,
+  clearPlan as emptyPlan
 } from './services/helper-plan-service.js';
-import { hashForPage, isCurrentPage, pageFromHash } from './services/route-service.js';
+import { buildDecisionPlan, normalizePlanConstraints } from './services/decision-plan-service.js';
 import { exportEligibilityCsv } from './services/eligibility-data-service.js';
 import {
-  createSearchLifecycle,
-  beginSearchState,
-  completeSearchState,
-  searchFailureOutcome,
-  diagnosticFingerprint
-} from './services/search-lifecycle-service.js';
-import {
-  normalizeLocalSearchRequest,
-  applyLocalSearchRequest
-} from './services/local-search-workflow.js?v=16';
-import {
-  conditionalEligibilityQuestions,
-  matchNationwidePrograms,
-  pruneConditionalAnswers
-} from './services/nationwide-eligibility-service.js?v=17';
-import {
-  locationContext,
-  matchesUserLocation,
-  locationStatusKey
-} from './services/location-eligibility-service.js';
-import { isDisplayableResource } from './services/resource-quality-service.js';
+  nationwideQuizQuestions,
+  evaluateNationwideResources
+} from './services/nationwide-quiz-service.js';
 
 const STORAGE = {
   mode: 'bridgeaid-mode',
@@ -101,9 +89,11 @@ const STORAGE = {
   languageExplicit: 'bridgeaid-language-explicit',
   unit: 'bridgeaid-distance-unit',
   saved: 'ba-saved',
-  savedResources: 'bridgeaid-saved-resource-snapshots',
   helperIntake: 'bridgeaid-helper-intake',
   helperPlan: 'bridgeaid-helper-plan',
+  partnerProfile: 'bridgeaid-partner-profile',
+  partnerActivities: 'bridgeaid-partner-activities',
+  partnerRequests: 'bridgeaid-partner-requests',
   cache: 'bridgeaid-resource-cache-v12',
   searches: 'bridgeaid-saved-searches',
   corrections: 'bridgeaid-correction-queue'
@@ -113,19 +103,11 @@ const CATEGORY_CONFIG = [
   { id: 'all', icon: '✦', key: 'categoryAll' },
   { id: 'food', icon: '●', key: 'categoryFood' },
   { id: 'shelter', icon: '⌂', key: 'categoryShelter' },
-  { id: 'health', icon: '+', key: 'categoryHealth' },
-  { id: 'mental', icon: '◐', key: 'categoryMental' },
-  { id: 'transport', icon: '→', key: 'categoryTransport' },
-  { id: 'hygiene', icon: '◌', key: 'categoryHygiene' },
+  { id: 'health', icon: '+', key: 'categoryHealthCombined' },
   { id: 'jobs', icon: '□', key: 'categoryJobs' },
-  { id: 'education', icon: '▤', key: 'categoryEducation' },
-  { id: 'family', icon: '◇', key: 'categoryFamily' },
-  { id: 'legal', icon: '§', key: 'categoryLegal' },
-  { id: 'benefits', icon: '✓', key: 'categoryBenefits' },
-  { id: 'disability', icon: '○', key: 'categoryDisability' },
-  { id: 'veteran', icon: '★', key: 'categoryVeteran' },
-  { id: 'immigration', icon: '◎', key: 'categoryImmigration' },
-  { id: 'internet', icon: '⌘', key: 'categoryInternet' }
+  { id: 'family', icon: '◇', key: 'categoryFamilyCombined' },
+  { id: 'legal', icon: '§', key: 'categoryLegalCombined' },
+  { id: 'benefits', icon: '✓', key: 'categoryBenefitsCombined' }
 ];
 
 const CATEGORY_KEYS = Object.fromEntries(CATEGORY_CONFIG.map(item => [item.id, item.key]));
@@ -151,18 +133,18 @@ const initialLanguage = safeStorageGet(STORAGE.language, 'en');
 const state = {
   mode: loadMode(),
   modePromptOpen: false,
-  page: pageFromHash(window.location.hash),
+  page: 'home',
   lang: ['en', 'zh', 'es'].includes(initialLanguage) ? initialLanguage : 'en',
   languageExplicit: Boolean(safeStorageGet(STORAGE.languageExplicit, false)),
   category: '',
-  searchCategories: [],
   otherNeed: '',
   situation: '',
   situationConstraints: parseSituation(''),
   query: '',
   location: typeof initialLocation === 'string' ? initialLocation : '',
-  locationContext: locationContext(typeof initialLocation === 'string' ? initialLocation : ''),
   coordinates: null,
+  locationSource: 'manual',
+  locationAccuracy: null,
   radiusValue: 5,
   unit: ['mi', 'km'].includes(safeStorageGet(STORAGE.unit, defaultUnit)) ? safeStorageGet(STORAGE.unit, defaultUnit) : defaultUnit,
   travelMode: 'walking',
@@ -178,22 +160,22 @@ const state = {
     language: '',
     verifiedEligibility: false
   },
-  filtersOpen: false,
-  filterDraft: null,
   onlineFilters: {
     category: 'all',
     eligibility: 'all',
     applicationMethod: 'all'
   },
-  onlineFiltersOpen: false,
-  onlineFilterDraft: null,
+  nationwideQuiz: {
+    answers: {},
+    step: 0,
+    completed: false
+  },
   saved: new Set(safeArray(STORAGE.saved)),
-  savedResources: safeArray(STORAGE.savedResources),
   liveResults: [],
   storedResults: sourceResources,
   resolvedLocation: '',
   activeSearchKey: '',
-  activeSearchId: 0,
+  activeSearchRequestId: 0,
   loading: false,
   errorKey: '',
   errorText: '',
@@ -207,13 +189,12 @@ const state = {
   storageWarning: false,
   helperIntake: safeObject(STORAGE.helperIntake),
   helperPlan: safeArray(STORAGE.helperPlan),
+  partnerProfile: safeObject(STORAGE.partnerProfile),
+  partnerActivities: safeArray(STORAGE.partnerActivities),
+  partnerRequests: safeArray(STORAGE.partnerRequests),
+  planConstraints: normalizePlanConstraints(),
+  decisionPlan: null,
   compareIds: new Set(),
-  nationwideQuiz: {
-    answers: { needs: [] },
-    started: false,
-    step: 0,
-    completed: false
-  },
   selectedResourceId: '',
   panel: '',
   registrationStep: 0,
@@ -230,7 +211,7 @@ const state = {
   chatLoading: false,
   chatMessages: [],
   chatContext: {},
-  chatMetrics: { lastResponseMs: null, answerComputeMs: null, strategy: 'api' }
+  chatMetrics: { lastResponseMs: null, answerComputeMs: null, strategy: 'stored-first' }
 };
 
 function safeObject(key) {
@@ -245,9 +226,10 @@ function safeArray(key) {
 
 const app = document.querySelector('#app');
 const translationCache = memoizeByKey(500);
+const responseCache = memoizeByKey(100);
+const searchCoordinator = createRequestCoordinator();
 const enrichmentCoordinator = createRequestCoordinator();
 const locationSuggestionCoordinator = createRequestCoordinator();
-const searchLifecycle = createSearchLifecycle();
 let locationSuggestionSequence = 0;
 const tr = (key, variables = {}, language = state.lang) => {
   const cacheKey = `${language}|${key}|${JSON.stringify(variables)}`;
@@ -269,12 +251,17 @@ function persistShared() {
   persist(STORAGE.languageExplicit, state.languageExplicit);
   persist(STORAGE.unit, state.unit);
   persist(STORAGE.saved, [...state.saved]);
-  persist(STORAGE.savedResources, state.savedResources);
 }
 
 function persistHelper() {
   persist(STORAGE.helperIntake, state.helperIntake);
   persist(STORAGE.helperPlan, state.helperPlan);
+}
+
+function persistPartner() {
+  persist(STORAGE.partnerProfile, state.partnerProfile);
+  persist(STORAGE.partnerActivities, state.partnerActivities);
+  persist(STORAGE.partnerRequests, state.partnerRequests);
 }
 
 function captureSearchDraft() {
@@ -316,24 +303,25 @@ function detectCategories(query) {
 }
 
 function desiredCategories() {
-  const structured = state.searchCategories.length
-    ? state.searchCategories
-    : state.category && !['all', 'other'].includes(state.category)
-      ? [state.category]
-      : [];
+  const groupedCategories = {
+    health: ['health', 'mental'],
+    legal: ['legal', 'immigration'],
+    benefits: ['benefits', 'disability', 'veteran', 'transport', 'hygiene', 'internet', 'education'],
+    family: ['family', 'education']
+  };
+  const structured = state.category && !['all', 'other'].includes(state.category)
+    ? (groupedCategories[state.category] || [state.category])
+    : [];
   return [...new Set([
     ...structured,
+    ...(Array.isArray(state.helperIntake.serviceCategories) ? state.helperIntake.serviceCategories : []),
     ...(state.situationConstraints.categories || []),
-    ...detectCategories(`${state.otherNeed} ${state.situation}`)
+    ...detectCategories(`${state.otherNeed} ${state.situation} ${state.helperIntake.situation || ''}`)
   ])].sort();
 }
 
 function searchNeed() {
-  const need = state.category === 'other'
-    ? state.otherNeed.trim()
-    : state.searchCategories.length > 1
-      ? state.searchCategories.map(categoryLabel).join(', ')
-      : categoryLabel(state.category);
+  const need = state.category === 'other' ? state.otherNeed.trim() : categoryLabel(state.category);
   return [need, state.situation.trim()].filter(Boolean).join(' · ');
 }
 
@@ -341,8 +329,8 @@ function recordSearchDiagnostic(event, details = {}) {
   const entry = {
     at: new Date().toISOString(),
     event,
-    requestId: state.activeSearchId,
-    searchFingerprint: diagnosticFingerprint(state.activeSearchKey),
+    key: state.activeSearchKey,
+    location: state.location,
     category: state.category,
     resultCount: state.liveResults.length,
     ...details
@@ -353,22 +341,28 @@ function recordSearchDiagnostic(event, details = {}) {
 }
 
 function mergeSearchResults(existing, incoming, desired = []) {
-  const displayable = mergeDuplicates([
+  return rankResources(mergeDuplicates([
     ...(existing || []),
     ...(incoming || [])
-  ]).filter(resource => isDisplayableResource(normalizeResource(resource)));
-  return rankResources(displayable, {
-    categories: desired,
-    constraints: state.situationConstraints,
-    location: state.locationContext
-  });
+  ]), { categories: desired, constraints: state.situationConstraints });
 }
 
 function applySituationFilters(text) {
+  const value = String(text || '').toLowerCase();
   state.situationConstraints = parseSituation(text, {
     location: state.location || state.helperIntake.location,
     coordinates: state.coordinates
   });
+  if (/no (?:photo )?(?:id|identification)|without (?:an? )?(?:id|identification)|do(?:es)? not have (?:an? )?(?:id|identification)|sin identificaci[oó]n/.test(value)) {
+    state.filters.noId = true;
+  }
+  if (/tonight|today|this evening|esta noche|hoy|今晚|今天/.test(value)) {
+    if (!state.situationConstraints.requestedInstant) state.filters.availableToday = true;
+  }
+  if (/wheelchair|silla de ruedas|轮椅/.test(value)) {
+    state.filters.accessible = true;
+  }
+  if (state.situationConstraints.walkInOnly) state.filters.walkIn = true;
   if (Number.isFinite(state.situationConstraints.maxDistance)) {
     state.radiusValue = Math.min(state.radiusValue, state.situationConstraints.maxDistance);
   }
@@ -391,8 +385,7 @@ function staticMatches() {
     .filter(resource => String(resource.id) !== '211')
     .filter(resource => (resource.scope || 'location') === 'location')
     .filter(resource => resourceIsFresh(resource))
-    .map(resource => normalizeResource(resource, state.lang))
-    .filter(isDisplayableResource);
+    .map(resource => normalizeResource(resource, state.lang));
   rows = rows.filter(resource => {
     const original = state.storedResults.find(item => String(item.id) === resource.id);
     const isLocationBound = Boolean(
@@ -407,11 +400,41 @@ function staticMatches() {
       || wanted.includes(resource.category)
       || resource.services.some(service => wanted.includes(service)));
   }
-  return rankResources(rows, {
-    categories: wanted,
-    constraints: state.situationConstraints,
-    location: state.locationContext
-  });
+  const directoryIds = {
+    food: ['feeding-america', 'hud', 'findhelp'],
+    shelter: ['hud', 'findhelp', 'salvation-army'],
+    health: ['hrsa', 'samhsa', 'findhelp'],
+    mental: ['samhsa', 'hrsa', 'findhelp'],
+    jobs: ['job-centers', 'findhelp'],
+    family: ['community-action', 'findhelp'],
+    education: ['findhelp'],
+    legal: ['lawhelp', 'findhelp'],
+    immigration: ['lawhelp', 'catholic-charities'],
+    benefits: ['benefit-finder', 'community-action', 'findhelp'],
+    disability: ['benefit-finder', 'findhelp'],
+    veteran: ['benefit-finder', 'findhelp'],
+    transport: ['findhelp', 'community-action'],
+    hygiene: ['hud', 'findhelp'],
+    internet: ['benefit-finder', 'findhelp']
+  };
+  const fallbackIds = new Set(
+    (wanted.length ? wanted : ['food', 'shelter', 'health', 'benefits'])
+      .flatMap(category => directoryIds[category] || ['findhelp'])
+  );
+  const directories = sourceResources
+    .filter(resource => fallbackIds.has(String(resource.id)))
+    .filter(resource => resourceIsFresh(resource))
+    .map(resource => ({
+      ...normalizeResource(resource, state.lang),
+      latitude: null,
+      longitude: null,
+      distance: null,
+      scope: 'location'
+    }));
+  return rankResources(
+    mergeDuplicates([...rows, ...directories]),
+    { categories: wanted, constraints: state.situationConstraints }
+  );
 }
 
 function allResults() {
@@ -423,13 +446,10 @@ function allResults() {
         ...normalized,
         localEligibilityVerified: Boolean(localProgramForResource(normalized, state.location)?.localEligibilityVerified)
       };
-    })
-    .filter(isDisplayableResource)
-    .filter(resource => matchesUserLocation(resource, state.locationContext).serves !== false);
+    });
   const ranked = rankResources(combined, {
     categories: desiredCategories(),
-    constraints: state.situationConstraints,
-    location: state.locationContext
+    constraints: state.situationConstraints
   });
   const filtered = filterResources(ranked, {
     ...state.filters,
@@ -439,7 +459,7 @@ function allResults() {
 }
 
 function resourceById(id) {
-  return mergeDuplicates([...state.liveResults, ...state.storedResults, ...state.savedResources])
+  return mergeDuplicates([...state.liveResults, ...state.storedResults])
     .map(resource => normalizeResource(resource, state.lang))
     .find(resource => resource.id === id);
 }
@@ -471,29 +491,26 @@ function modeSelector() {
 }
 
 function header() {
-  const navButton = (page, label) => {
-    const current = isCurrentPage(state.page, page);
-    return `<button data-page="${page}"${current ? ' class="active" aria-current="page"' : ''}>${label}</button>`;
-  };
-  const brandCurrent = isCurrentPage(state.page, 'home');
+  const navButton = (page, label) => `<button data-page="${page}" class="${state.page === page ? 'active' : ''}" ${state.page === page ? 'aria-current="page"' : ''}>${label}</button>`;
   return `<header class="topbar">
     <nav class="wrap nav" aria-label="${attr(tr('mainNavigation'))}">
-      <button class="brand" data-page="home" aria-label="${attr(tr('navHome'))}"${brandCurrent ? ' aria-current="page"' : ''}>
-        <span class="logo" aria-hidden="true"><img src="assets/logo-bridgeaid-icon.svg" alt="" width="40" height="40"></span>
-        <span><strong>BridgeAid</strong><small>${tr('brandTagline')}</small></span>
+      <button class="brand" data-page="home" aria-label="${attr(tr('navHome'))}">
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 40 40" focusable="false"><path d="M20 33S7 25.5 7 15.5C7 10.7 10.2 8 14.1 8c2.5 0 4.7 1.3 5.9 3.4C21.2 9.3 23.4 8 25.9 8 29.8 8 33 10.7 33 15.5 33 25.5 20 33 20 33Z"/><path class="logo-cross" d="M17.8 14h4.4v4h4v4.4h-4v4h-4.4v-4h-4v-4.4h4Z"/></svg></span>
+        <span>BridgeAid</span>
       </button>
       <button class="mobile-menu" data-menu aria-label="${attr(tr('openMenu'))}" aria-expanded="false">☰</button>
       <div class="nav-links" id="navLinks">
         ${navButton('home', tr('navHome'))}
         ${navButton('find', tr('navFind'))}
+        ${navButton('decision', tr('navDecision'))}
         ${navButton('nationwide', tr('navNationwide'))}
-        ${navButton('eligibility', tr('navEligibility'))}
         ${navButton('saved', `${tr('navSaved')} (${state.saved.size})`)}
       </div>
       <div class="nav-actions">
-        <span class="mode-label">${tr(state.mode === 'helper' ? 'modeLabelHelper' : 'modeLabelSelf')}</span>
-        <button class="mode-chip" data-switch-mode aria-label="${attr(tr('switchMode'))}">${tr('switch')}</button>
-        <a class="header-211" href="tel:211" aria-label="${attr(tr('call211'))}">211</a>
+        <button class="mode-chip" data-switch-mode aria-label="${attr(tr('switchMode'))}">
+          <span aria-hidden="true">${state.mode === 'helper' ? '◎' : '●'}</span>
+          ${state.mode === 'helper' ? tr('modeHelperShort') : tr('modeSelfShort')}
+        </button>
         <label class="sr-only" for="language">${tr('language')}</label>
         <select id="language" aria-label="${attr(tr('language'))}">
           <option value="en" ${state.lang === 'en' ? 'selected' : ''}>English</option>
@@ -518,8 +535,10 @@ function statusMessages() {
   return `<div class="status-stack" aria-live="polite">
     ${state.offline ? `<div class="offline-state">◉ ${tr('offline')}</div>` : ''}
     ${state.noticeKey ? `<div class="cache-state">${tr(state.noticeKey)}</div>` : ''}
-    ${state.storageWarning ? `<div class="error-state">${tr('storageBlocked')}</div>` : ''}
-    ${state.errorKey ? `<div class="error-state">${tr(state.errorKey)}${state.errorKey === 'searchUnavailable' ? ` <button class="ghost retry-search" data-retry-search>${tr('retrySearch')}</button>` : ''}</div>` : ''}
+    ${state.storageWarning && state.page === 'privacy' ? `<div class="error-state">${tr('storageBlocked')}</div>` : ''}
+    ${state.errorKey === 'searchUnavailable'
+      ? `<div class="search-note">${tr('searchUnavailable')} <button class="text-btn retry-search" data-retry-search>${tr('retrySearch')}</button></div>`
+      : state.errorKey ? `<div class="error-state">${tr(state.errorKey)}</div>` : ''}
     ${state.errorText ? `<div class="error-state">${esc(state.errorText)}</div>` : ''}
   </div>`;
 }
@@ -572,33 +591,20 @@ function searchBox(compact = false) {
         <span>${tr('radius')}</span>
         <select id="radius" name="radius">${radiusOptions()}</select>
       </label>
-      <div class="search-actions">
-        <button class="primary search-submit" type="submit">⌕ ${tr('findResources')}</button>
-        ${filterButton('local')}
-      </div>
+      <button class="primary search-submit" type="submit">⌕ ${tr('findResources')}</button>
     </div>
     ${state.category === 'other' ? `<label class="search-other">
       <span>${tr('needOtherLabel')}</span>
       <input id="otherNeedInput" name="otherNeed" value="${attr(state.otherNeed)}" placeholder="${attr(tr('needOtherPlaceholder'))}" required>
     </label>` : ''}
-    <label class="search-situation">
-      <span>${tr('situationLabel')} <small>${tr('optional')}</small></span>
-      <textarea id="situationInput" name="situation" rows="2" placeholder="${attr(tr('situationPlaceholder'))}">${esc(state.situation)}</textarea>
-    </label>
     <div class="search-options-row">
-      <small id="location-privacy">${tr('locationPrivacy')}</small>
+      <small id="location-privacy">${tr('locationPrivacy')}${state.locationAccuracy ? ` ${tr('gpsAccuracy', { meters: state.locationAccuracy })}` : ''}</small>
       <label><span>${tr('distanceUnit')}</span><select id="distanceUnit" name="unit">
         <option value="mi" ${state.unit === 'mi' ? 'selected' : ''}>${tr('miles')}</option>
         <option value="km" ${state.unit === 'km' ? 'selected' : ''}>${tr('kilometers')}</option>
       </select></label>
-      <label><span>${tr('travelMode')}</span><select id="travelMode" name="travelMode">
-        <option value="walking" ${state.travelMode === 'walking' ? 'selected' : ''}>${tr('walking')}</option>
-        <option value="transit" ${state.travelMode === 'transit' ? 'selected' : ''}>${tr('transit')}</option>
-        <option value="driving" ${state.travelMode === 'driving' ? 'selected' : ''}>${tr('driving')}</option>
-      </select></label>
       <button type="button" class="secondary" data-gps>◎ ${tr('useLocation')}</button>
     </div>
-    ${filtersPanel()}
   </form>`;
 }
 
@@ -623,34 +629,45 @@ function helperIntake() {
     : [state.helperIntake.serviceCategory].filter(Boolean);
   return `<section class="intake-card" aria-labelledby="intake-title">
     <div class="section-head">
-      <h2 id="intake-title">${tr('helperIntakeTitle')}</h2>
+      <div><span class="step-label">${tr('helperIntakeStep')}</span><h2 id="intake-title">${tr('helperIntakeTitle')}</h2></div>
       <button class="text-btn" data-clear-intake>${tr('clearIntake')}</button>
     </div>
-    <p class="privacy-notice">${tr('helperPrivacyShort')}</p>
-    <div class="intake-grid helper-primary-fields">
+    <p class="privacy-notice">${tr('privacyNotice')}</p>
+    <p class="helper-explanation">${tr('sensitiveWarning')}</p>
+    <div class="helper-intake-steps">
+      <p><strong>1.</strong> ${tr('helperLocationQuestion')}</p>
+      <p><strong>2.</strong> ${tr('helperSupportQuestion')}</p>
+      <p><strong>3.</strong> ${tr('helperAuthorizedDescription')}</p>
+    </div>
+    <div class="intake-grid">
+      <label><span>${tr('location')} <strong class="required-label">${tr('required')}</strong></span>
+        <input id="helperLocationInput" name="location" value="${attr(state.helperIntake.location || '')}" data-intake required aria-required="true" autocomplete="off">
+        <div data-location-suggestions data-location-target="helper">${locationSuggestionMarkup('helper')}</div>
+      </label>
       <fieldset class="helper-category-picker">
-        <legend>${tr('helperNeed')} <strong class="required-label">${tr('required')}</strong></legend>
+        <legend>${tr('helperSupportTypes')} <strong class="required-label">${tr('required')}</strong></legend>
         ${CATEGORY_CONFIG.filter(item => item.id !== 'all').map(item => `<label class="filter-check">
           <input type="checkbox" data-intake-category value="${item.id}" ${selectedCategories.includes(item.id) ? 'checked' : ''}>
           <span>${categoryIcon(item.id)} ${tr(item.key)}</span>
         </label>`).join('')}
       </fieldset>
-      <label><span>${tr('helperCityZip')} <strong class="required-label">${tr('required')}</strong></span>
-        <input id="helperLocationInput" name="location" value="${attr(state.helperIntake.location || '')}" data-intake required aria-required="true" autocomplete="off" placeholder="${attr(tr('locationPlaceholder'))}">
-        <div data-location-suggestions data-location-target="helper">${locationSuggestionMarkup('helper')}</div>
-      </label>
       ${helperField('safetyTonight', 'safetyTonight', 'select', [
         { value: 'safe', key: 'safe' },
         { value: 'notSafe', key: 'notSafe' },
         { value: 'unsure', key: 'unsure' }
       ])}
-      ${helperField('ageGroup', 'ageGroup', 'select', [
-        { value: 'child', key: 'ageChild' },
-        { value: 'teen', key: 'ageTeen' },
-        { value: 'adult', key: 'ageAdult' },
-        { value: 'older', key: 'ageOlderAdult' }
-      ])}
+      ${helperField('ageGroup', 'ageGroup')}
       ${helperField('childrenInvolved', 'children', 'select', yesNo)}
+      ${helperField('veteranStatus', 'veteranStatus', 'select', [
+        { value: 'yes', key: 'yes' },
+        { value: 'no', key: 'no' },
+        { value: 'preferNot', key: 'preferNot' }
+      ])}
+      ${helperField('identification', 'identification', 'select', [
+        { value: 'yes', key: 'yes' },
+        { value: 'no', key: 'no' },
+        { value: 'some', key: 'someDocuments' }
+      ])}
       ${helperField('transportation', 'transportation', 'select', [
         { value: 'walking', key: 'walkingOnly' },
         { value: 'transit', key: 'transit' },
@@ -662,138 +679,186 @@ function helperIntake() {
         { value: 'limited', key: 'limited' },
         { value: 'none', key: 'noPhone' }
       ])}
+      ${helperField('accessibility', 'accessibilityNeeds')}
       ${helperField('preferredLanguage', 'preferredLanguage')}
+      ${helperField('familyRestrictions', 'familyRestrictions')}
+      ${helperField('petRestrictions', 'petRestrictions')}
+      ${helperField('genderRestrictions', 'genderRestrictions')}
+      ${helperField('ageRestrictions', 'ageRestrictions')}
+      ${helperField('sobrietyRestrictions', 'sobrietyRestrictions')}
     </div>
-    <details class="helper-more">
-      <summary>${tr('moreDetails')}</summary>
-      <div class="intake-grid">
-        ${helperField('veteranStatus', 'veteranStatus', 'select', [
-          { value: 'yes', key: 'yes' },
-          { value: 'no', key: 'no' },
-          { value: 'preferNot', key: 'preferNot' }
-        ])}
-        ${helperField('identification', 'identification', 'select', [
-          { value: 'yes', key: 'yes' },
-          { value: 'no', key: 'no' },
-          { value: 'some', key: 'someDocuments' }
-        ])}
-        ${helperField('accessibility', 'accessibilityNeeds')}
-        ${helperField('petRestrictions', 'petRestrictions')}
-        ${helperField('familyRestrictions', 'familyRestrictions')}
-        ${helperField('genderRestrictions', 'genderRestrictions')}
-        ${helperField('ageRestrictions', 'ageRestrictions')}
-        ${helperField('sobrietyRestrictions', 'sobrietyRestrictions')}
-      </div>
-      <label class="notes-field"><span>${tr('additionalNotes')} <small>${tr('localDeviceNote')}</small></span>
-        <textarea name="notes" data-intake rows="2">${esc(state.helperIntake.notes || '')}</textarea>
-      </label>
-      <label class="notes-field"><span>${tr('helperSituationLabel')} <small>${tr('optional')}</small></span>
-        <textarea name="situation" data-intake rows="2" placeholder="${attr(tr('helperSituationPlaceholder'))}">${esc(state.helperIntake.situation || '')}</textarea>
-      </label>
-    </details>
+    <label class="notes-field"><span>${tr('additionalNotes')} <small>${tr('localDeviceNote')}</small></span>
+      <textarea name="notes" data-intake rows="3">${esc(state.helperIntake.notes || '')}</textarea>
+    </label>
+    <label class="notes-field"><span>${tr('helperSituationLabel')} <small>${tr('optional')}</small></span>
+      <textarea name="situation" data-intake rows="3" placeholder="${attr(tr('helperSituationPlaceholder'))}">${esc(state.helperIntake.situation || '')}</textarea>
+    </label>
     ${state.helperIntake.safetyTonight === 'notSafe' ? `<div class="danger-notice">${tr('safetySupportNote')}</div>` : ''}
-    <div class="search-actions helper-search-actions">
-      <button class="primary helper-find" data-helper-search>${tr('findResources')}</button>
-      ${filterButton('local')}
-    </div>
-    ${filtersPanel()}
+    <button class="primary" data-helper-search>${tr('buildOptions')}</button>
   </section>`;
 }
 
+const PARTNER_SERVICES = [
+  ['transportation', 'partnerTransportation'],
+  ['mealDelivery', 'partnerMeals'],
+  ['translation', 'partnerTranslation'],
+  ['applications', 'partnerApplications'],
+  ['distribution', 'partnerDistribution']
+];
+
+const COMMUNITY_REQUESTS = [
+  { id: 'request-meal-1', zip: '19104', distance: 1.2, service: 'mealDelivery', language: 'English', availability: 'weekday', title: 'Meal delivery', detail: 'Deliver groceries to a senior.' },
+  { id: 'request-translation-1', zip: '19104', distance: 2.1, service: 'translation', language: 'Chinese', availability: 'evening', title: 'Translation support', detail: 'Help explain a benefits appointment.' },
+  { id: 'request-application-1', zip: '19103', distance: 2.8, service: 'applications', language: 'Spanish', availability: 'weekend', title: 'Benefits application', detail: 'Help complete an online benefits form.' },
+  { id: 'request-ride-1', zip: '19104', distance: 3.4, service: 'transportation', language: 'English', availability: 'weekday', title: 'Transportation', detail: 'Provide a ride to a health appointment.' },
+  { id: 'request-distribution-1', zip: '19102', distance: 4.1, service: 'distribution', language: 'English', availability: 'weekend', title: 'Resource distribution', detail: 'Help distribute food and hygiene supplies.' }
+];
+
+function partnerServiceLabel(value) {
+  return tr(PARTNER_SERVICES.find(([id]) => id === value)?.[1] || 'partnerOther');
+}
+
+function partnerMatches() {
+  const accepted = new Set(state.partnerRequests.map(item => item.id));
+  const services = new Set(state.partnerProfile.services || []);
+  const languages = new Set(state.partnerProfile.languages || []);
+  return COMMUNITY_REQUESTS
+    .filter(item => !accepted.has(item.id))
+    .filter(item => services.has(item.service))
+    .filter(item => !languages.size || languages.has(item.language))
+    .filter(item => state.partnerProfile.availability === 'flexible'
+      || item.availability === state.partnerProfile.availability)
+    .sort((a, b) => Number(a.zip !== state.partnerProfile.zip) - Number(b.zip !== state.partnerProfile.zip)
+      || a.distance - b.distance);
+}
+
+function partnerRequestCard(request, status = 'matched') {
+  return `<article class="partner-request status-${attr(status)}">
+    <div><span class="tag">${partnerServiceLabel(request.service)}</span><small>${esc(request.distance)} mi · ${esc(request.language)}</small></div>
+    <h3>${esc(request.title)}</h3>
+    <p>${esc(request.detail)}</p>
+    ${status === 'matched' ? `<button class="primary" data-partner-accept="${attr(request.id)}">${tr('partnerAccept')}</button>` : ''}
+    ${status === 'active' ? `
+      <form class="partner-message-form" data-request-id="${attr(request.id)}">
+        <label><span>${tr('partnerMessage')}</span><input name="message" required></label>
+        <button class="secondary" type="submit">${tr('partnerSend')}</button>
+      </form>
+      ${request.messages?.length ? `<div class="request-messages">${request.messages.map(message => `<p>${esc(message)}</p>`).join('')}</div>` : ''}
+      <button class="primary" data-partner-complete="${attr(request.id)}">${tr('partnerComplete')}</button>` : ''}
+    ${status === 'completed' ? `<p class="completed-label">✓ ${tr('partnerCompleted')}</p>` : ''}
+  </article>`;
+}
+
+function partnerPage() {
+  if (!state.partnerProfile.name) {
+    return `<main id="main" class="wrap section page partner-page">
+      <span class="eyebrow">${tr('partnerEyebrow')}</span>
+      <h1>${tr('partnerRegisterTitle')}</h1>
+      <p class="lead">${tr('partnerRegisterIntro')}</p>
+      ${statusMessages()}
+      <form id="partnerRegisterForm" class="partner-form">
+        <label><span>${tr('partnerName')}</span><input name="name" required></label>
+        <label><span>${tr('partnerOrganization')}</span><input name="organization"></label>
+        <label><span>${tr('partnerZip')}</span><input name="zip" inputmode="numeric" required></label>
+        <label><span>${tr('partnerAvailability')}</span><select name="availability" required>
+          <option value="weekday">${tr('partnerWeekday')}</option><option value="evening">${tr('partnerEvening')}</option><option value="weekend">${tr('partnerWeekend')}</option><option value="flexible">${tr('partnerFlexible')}</option>
+        </select></label>
+        <fieldset><legend>${tr('partnerLanguages')}</legend>
+          ${['English', 'Chinese', 'Spanish'].map(language => `<label class="filter-check"><input type="checkbox" name="languages" value="${language}"><span>${language}</span></label>`).join('')}
+        </fieldset>
+        <fieldset><legend>${tr('partnerChooseHelp')}</legend>
+          ${PARTNER_SERVICES.map(([value, key]) => `<label class="filter-check"><input type="checkbox" name="services" value="${value}"><span>${tr(key)}</span></label>`).join('')}
+        </fieldset>
+        <button class="primary" type="submit">${tr('partnerRegister')}</button>
+      </form>
+    </main>`;
+  }
+  const totalHours = state.partnerActivities.reduce((sum, item) => sum + Number(item.hours || 0), 0);
+  const totalPeople = state.partnerActivities.reduce((sum, item) => sum + Number(item.people || 0), 0);
+  const activeRequests = state.partnerRequests.filter(item => item.status === 'active');
+  const completedRequests = state.partnerRequests.filter(item => item.status === 'completed');
+  const matches = partnerMatches();
+  return `<main id="main" class="wrap section page partner-page">
+    <div class="partner-heading">
+      <div><span class="eyebrow">${tr('partnerDashboard')}</span><h1>${tr('partnerWelcome', { name: state.partnerProfile.name })}</h1>
+        <p>${(state.partnerProfile.services || []).map(partnerServiceLabel).join(' · ')}</p></div>
+      <button class="ghost" data-partner-edit>${tr('partnerEdit')}</button>
+    </div>
+    <section class="impact-grid" aria-label="${attr(tr('partnerImpact'))}">
+      <article><strong>${totalHours.toFixed(1)}</strong><span>${tr('partnerHours')}</span></article>
+      <article><strong>${totalPeople}</strong><span>${tr('partnerPeople')}</span></article>
+      <article><strong>${completedRequests.length}</strong><span>${tr('partnerCompletedServices')}</span></article>
+    </section>
+    <section class="request-dashboard">
+      <div><h2>${tr('partnerActiveRequests')}</h2>
+        <div class="request-list">${activeRequests.length ? activeRequests.map(item => partnerRequestCard(item, 'active')).join('') : `<p class="empty-state">${tr('partnerNoActive')}</p>`}</div>
+      </div>
+      <div><h2>${tr('partnerNearbyMatches')}</h2>
+        <div class="request-list">${matches.length ? matches.map(item => partnerRequestCard(item, 'matched')).join('') : `<p class="empty-state">${tr('partnerNoMatches')}</p>`}</div>
+      </div>
+    </section>
+    <section class="partner-log">
+      <div><h2>${tr('partnerLogTitle')}</h2>
+        <form id="partnerActivityForm" class="partner-form compact">
+          <label><span>${tr('partnerDate')}</span><input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+          <label><span>${tr('partnerService')}</span><select name="service">${PARTNER_SERVICES.map(([value, key]) => `<option value="${value}">${tr(key)}</option>`).join('')}</select></label>
+          <label><span>${tr('partnerHours')}</span><input type="number" name="hours" min="0.25" step="0.25" required></label>
+          <label><span>${tr('partnerPeople')}</span><input type="number" name="people" min="0" step="1" required></label>
+          <label class="wide"><span>${tr('partnerNote')}</span><input name="note"></label>
+          <button class="primary" type="submit">${tr('partnerAdd')}</button>
+        </form>
+      </div>
+      <div><h2>${tr('partnerRecent')}</h2>
+        <div class="activity-list">${state.partnerActivities.length ? state.partnerActivities.slice().reverse().map(item => `<article>
+          <div><strong>${partnerServiceLabel(item.service)}</strong><span>${esc(item.date)}</span></div>
+          <p>${tr('partnerActivitySummary', { hours: item.hours, people: item.people })}</p>
+          ${item.note ? `<small>${esc(item.note)}</small>` : ''}
+          <button class="text-btn" data-partner-delete="${attr(item.id)}">${tr('remove')}</button>
+        </article>`).join('') : `<p class="empty-state">${tr('partnerNoActivity')}</p>`}</div>
+      </div>
+    </section>
+    ${completedRequests.length ? `<section><h2>${tr('partnerCompletedRequests')}</h2><div class="request-list completed">${completedRequests.map(item => partnerRequestCard(item, 'completed')).join('')}</div></section>` : ''}
+  </main>`;
+}
+
 function homePage() {
-  const helper = state.mode === 'helper';
+  if (state.mode === 'helper') return partnerPage();
   return `<main id="main">
-    <section class="hero ${helper ? 'helper-hero' : ''}">
+    <section class="hero mission-hero">
       <div class="wrap">
         ${communityLink()}
-        <span class="eyebrow">${tr('homeEyebrow')}</span>
-        <h1>${tr('homeTitle')}</h1>
-        <p>${tr('homeIntro')}</p>
-        <div class="home-actions">
-          <button class="primary" data-page="find">${tr('homeLocalAction')}</button>
-          <button class="secondary" data-page="nationwide">${tr('homeNationwideAction')}</button>
+        <span class="eyebrow">${tr('missionEyebrow')}</span>
+        <h1>${tr('missionTitle')}</h1>
+        <p>${tr('missionIntro')}</p>
+        <div class="mission-actions">
+          <button class="primary" data-page="find">${tr('navFind')}</button>
+          <button class="secondary" data-page="nationwide">${tr('navNationwide')}</button>
         </div>
       </div>
     </section>
     ${statusMessages()}
-    <section class="wrap section home-guide" aria-labelledby="home-guide-title">
-      <div class="mission-copy">
-        <h2 class="mission-bubble" id="home-guide-title">${tr('homeMissionTitle')}</h2>
-        <p>${tr('homeMissionText')}</p>
-      </div>
-      <div><h2>${tr('homeHelpsTitle')}</h2>
-        <ul class="home-help-list">
-          <li>${tr('homeHelpNearby')}</li>
-          <li>${tr('homeHelpNationwide')}</li>
-          <li>${tr('homeHelpEligibility')}</li>
-          <li>${tr('homeHelpPrepare')}</li>
-          <li>${tr('homeHelpOthers')}</li>
-        </ul>
-      </div>
-      <div class="home-guide-grid">
-        <article><strong>${tr('navFind')}</strong><p>${tr('homeLocalCard')}</p></article>
-        <article><strong>${tr('navNationwide')}</strong><p>${tr('homeNationwideCard')}</p></article>
-        <article><strong>${tr('homePrivacyTitle')}</strong><p>${tr('homePrivacyText')}</p></article>
-      </div>
-      ${helper ? `<p class="privacy-notice">${tr('homeHelperActive')}</p>` : ''}
+    <section class="wrap section mission-grid">
+      <article><span aria-hidden="true">⌖</span><h2>${tr('missionLocalTitle')}</h2><p>${tr('missionLocalText')}</p></article>
+      <article><span aria-hidden="true">✓</span><h2>${tr('missionQuizTitle')}</h2><p>${tr('missionQuizText')}</p></article>
+      <article><span aria-hidden="true">文</span><h2>${tr('missionLanguageTitle')}</h2><p>${tr('missionLanguageText')}</p></article>
     </section>
   </main>`;
 }
 
-function emptyLocalFilters() {
-  return {
-    openNow: false,
-    availableToday: false,
-    walkIn: false,
-    noId: false,
-    noRegistration: false,
-    accessible: false,
-    language: '',
-    verifiedEligibility: false
-  };
-}
-
-function activeFilterCount(filters = state.filters) {
-  return Object.values(filters).filter(value => value === true || (typeof value === 'string' && value.trim())).length;
-}
-
-function filterButton(kind = 'local') {
-  const online = kind === 'online';
-  const open = online ? state.onlineFiltersOpen : state.filtersOpen;
-  const count = online
-    ? Object.values(state.onlineFilters).filter(value => value !== 'all').length
-    : activeFilterCount();
-  const suffix = count ? ` (${count})` : '';
-  return `<button class="secondary filters-toggle" type="button" data-toggle-filters="${kind}"
-    aria-expanded="${open}" aria-controls="${online ? 'nationwide-filter-panel' : 'local-filter-panel'}"
-    aria-label="${attr(tr('filterButtonLabel', { count }))}">
-    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><path d="M3 5h14M6 10h8M8 15h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    ${tr('filters')}${suffix}
-  </button>`;
-}
-
 function filtersPanel() {
-  if (!state.filtersOpen) return '';
-  const draft = state.filterDraft || { ...state.filters };
-  const checkbox = (name, key) => `<label class="filter-check"><input type="checkbox" data-filter-draft="${name}" ${draft[name] ? 'checked' : ''}><span>${tr(key)}</span></label>`;
-  return `<section class="filters-panel" id="local-filter-panel" aria-label="${attr(tr('filterPanelLabel'))}">
-    <div class="filter-panel-head"><h2>${tr('filters')}</h2><button class="text-btn" type="button" data-close-filters="local">${tr('close')}</button></div>
+  const checkbox = (name, key) => `<label class="filter-check"><input type="checkbox" data-filter="${name}" ${state.filters[name] ? 'checked' : ''}><span>${tr(key)}</span></label>`;
+  return `<details class="filters-panel">
+    <summary>${tr('filters')}</summary>
     <div class="filter-grid">
       ${checkbox('openNow', 'filterOpenNow')}
       ${checkbox('availableToday', 'filterAvailableToday')}
       ${checkbox('walkIn', 'filterWalkIn')}
       ${checkbox('noId', 'filterNoId')}
-      ${checkbox('noRegistration', 'filterNoRegistration')}
       ${checkbox('accessible', 'filterAccessible')}
-      ${checkbox('verifiedEligibility', 'filterVerifiedEligibility')}
-      <label><span>${tr('filterLanguage')}</span><input data-filter-draft-text="language" maxlength="40" value="${attr(draft.language)}" placeholder="${attr(tr('filterLanguagePlaceholder'))}"></label>
+      <label><span>${tr('filterLanguage')}</span><input data-filter-text="language" value="${attr(state.filters.language)}" placeholder="${attr(tr('filterLanguagePlaceholder'))}"></label>
+      <button class="ghost" data-clear-filters>${tr('clearFilters')}</button>
     </div>
-    <div class="filter-actions">
-      <button class="primary" type="button" data-apply-filters="local">${tr('applyFilters')}</button>
-      <button class="ghost" type="button" data-clear-filters="local">${tr('clearFilters')}</button>
-      <button class="ghost" type="button" data-close-filters="local">${tr('close')}</button>
-    </div>
-  </section>`;
+  </details>`;
 }
 
 function scheduleDisplay(resource) {
@@ -854,20 +919,60 @@ function verificationText(resource) {
   return tr('needsVerification');
 }
 
-function directionsUrl(resource, mode = state.travelMode) {
-  const destination = resource.latitude !== null
+function mapDestination(resource) {
+  return resource.latitude !== null
     ? `${resource.latitude},${resource.longitude}`
     : resource.address || `${resource.name} ${state.location}`;
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=${encodeURIComponent(mode)}`;
+}
+
+function mapOrigin() {
+  return Number.isFinite(state.coordinates?.lat)
+    && Number.isFinite(state.coordinates?.lng)
+    ? `${state.coordinates.lat},${state.coordinates.lng}`
+    : '';
+}
+
+function directionsUrl(resource, mode = state.travelMode) {
+  const destination = mapDestination(resource);
+  const origin = mapOrigin();
+  const originParam = origin ? `&origin=${encodeURIComponent(origin)}` : '';
+  return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${encodeURIComponent(destination)}&travelmode=${encodeURIComponent(mode)}&dir_action=navigate`;
+}
+
+function appleDirectionsUrl(resource, mode = state.travelMode) {
+  const destination = mapDestination(resource);
+  const origin = mapOrigin();
+  const flag = mode === 'driving' ? 'd' : mode === 'transit' ? 'r' : 'w';
+  const originParam = origin ? `&saddr=${encodeURIComponent(origin)}` : '';
+  return `https://maps.apple.com/?daddr=${encodeURIComponent(destination)}${originParam}&dirflg=${flag}`;
+}
+
+function directionsLinks(resource) {
+  return `<div class="card-actions map-actions">
+    <a class="ghost" href="${attr(directionsUrl(resource))}" target="_blank" rel="noopener noreferrer">${tr('googleDirections')} ↗</a>
+    <a class="ghost" href="${attr(appleDirectionsUrl(resource))}" target="_blank" rel="noopener noreferrer">${tr('appleDirections')} ↗</a>
+  </div>`;
+}
+
+function externalSearchLinks(resource) {
+  const query = [resource.name, resource.address || state.location].filter(Boolean).join(' ');
+  const encoded = encodeURIComponent(query);
+  const mapQuery = resource.googleMapsUrl
+    || `https://www.google.com/maps/search/?api=1&query=${encoded}`;
+  return `<details class="external-search-links">
+    <summary>${tr('searchMoreSources')}</summary>
+    <div>
+      <a href="${attr(mapQuery)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>
+      <a href="https://www.google.com/search?q=${encoded}" target="_blank" rel="noopener noreferrer">Google ↗</a>
+      <a href="https://www.bing.com/search?q=${encoded}" target="_blank" rel="noopener noreferrer">Bing ↗</a>
+      <a href="https://search.yahoo.com/search?p=${encoded}" target="_blank" rel="noopener noreferrer">Yahoo ↗</a>
+    </div>
+  </details>`;
 }
 
 function walkingDetails(resource) {
-  if (resource.distance === null) return '';
-  const minutes = Math.max(1, Math.round(resource.distance / 3 * 60));
-  return tr('walkingEstimate', {
-    distance: distanceDisplay(resource.distance),
-    minutes
-  });
+  if (!resource.address && resource.latitude === null) return '';
+  return tr('routeAvailableInMaps');
 }
 
 function requestedAvailabilityMarkup(resource) {
@@ -889,74 +994,23 @@ function requestedAvailabilityMarkup(resource) {
   </div>`;
 }
 
-function eligibilityDisplay(program, language = state.lang) {
-  if (!program) return tr('eligibilityResearchPending', {}, language);
-  if (program.localEligibilityVerified) {
-    return language === 'en' && program.eligibilitySummary
-      ? program.eligibilitySummary
-      : tr('localEligibilityPublishedSummary', {}, language);
-  }
+function eligibilityDisplay(program) {
+  if (!program) return tr('eligibilityResearchPending');
+  if (program.localEligibilityVerified) return program.eligibilitySummary;
   if (['no_restrictions_listed', 'open'].includes(program.eligibilityStatus)) {
-    return language === 'en' && program.eligibilitySummary
-      ? program.eligibilitySummary
-      : tr('noEligibilityRequirementsExplanation', {}, language);
+    return program.eligibilitySummary || tr('noEligibilityRequirementsExplanation');
   }
-  if (!program.inServiceArea) return tr('eligibilityOutOfArea', {}, language);
+  if (!program.inServiceArea) return tr('eligibilityOutOfArea');
   if (program.eligibilityResearchStatus === 'technical_failure') {
-    return tr('eligibilityTemporarilyUnavailable', {}, language);
+    return tr('eligibilityTemporarilyUnavailable');
   }
   if (program.eligibilityResearchStatus === 'ambiguous_review') {
-    return tr('eligibilityNeedsReview', {}, language);
+    return tr('eligibilityNeedsReview');
   }
-  return tr('eligibilityResearchPending', {}, language);
-}
-
-function helperResourceCard(raw) {
-  const resource = normalizeResource(raw, state.lang);
-  const schedule = scheduleDisplay(resource);
-  const localProgram = localProgramForResource(resource, state.location);
-  const locationMatch = localProgram?.locationEligibility || matchesUserLocation(resource, state.locationContext);
-  const inPlan = state.helperPlan.some(item => item.id === resource.id);
-  const address = resource.address || resource.serviceAreas.join(', ') || tr('addressUnavailable');
-  return `<article class="resource-card helper-resource-card category-${attr(resource.category)}" data-resource-card="${attr(resource.id)}">
-    <div class="card-top">
-      <span class="tag">${categoryIcon(resource.category)} ${categoryLabel(resource.category)}</span>
-      <span class="result-type-badge">${tr('resourceTypeLocal')}</span>
-      <span class="verification-badge ${schedule.status.code === 'hours_not_listed' ? 'uncertain' : 'confirmed'}">${esc(schedule.label)}</span>
-    </div>
-    <h3>${esc(resource.organizationName || resource.name)}</h3>
-    ${resource.programName && resource.programName !== resource.organizationName ? `<p class="program-name">${esc(resource.programName)}</p>` : ''}
-    <div class="helper-card-summary">
-      <span>${esc(walkingDetails(resource) || address)}</span>
-      <span>${esc(availabilityText(resource))}</span>
-      <span>${tr(locationStatusKey(locationMatch))}</span>
-      <span>${esc(eligibilityDisplay(localProgram))}</span>
-    </div>
-    <div class="card-actions action-priority">
-      ${resource.phone ? `<a class="primary" href="tel:${attr(phoneHref(resource.phone))}">☎ ${tr('call')}</a>` : ''}
-      <a class="secondary" href="${attr(directionsUrl(resource, 'walking'))}" target="_blank" rel="noopener noreferrer">${tr('directions')}</a>
-      <button class="ghost" data-save="${attr(resource.id)}" aria-pressed="${state.saved.has(resource.id)}">${state.saved.has(resource.id) ? `★ ${tr('savedAction')}` : `☆ ${tr('save')}`}</button>
-      <button class="ghost" data-add-plan="${attr(resource.id)}" aria-pressed="${inPlan}">${inPlan ? tr('inHelperPlan') : tr('addToPlan')}</button>
-    </div>
-    <details class="helper-card-details"><summary>${tr('details')}</summary>
-      ${resource.description ? `<p>${esc(resource.description)}</p>` : ''}
-      <dl class="resource-meta">
-        <dt>${tr('address')}</dt><dd>${esc(address)}</dd>
-        <dt>${tr('hours')}</dt><dd>${weeklyHoursBlock(resource)}</dd>
-        <dt>${tr('lastVerified')}</dt><dd>${esc(resource.lastVerified || tr('nonePublished'))}</dd>
-      </dl>
-      <div class="card-actions card-tools">
-        <button class="text-action" data-requirements="${attr(resource.id)}">${tr('viewRequirements')}</button>
-        <button class="text-action" data-eligibility="${attr(resource.id)}">${tr('checkEligibility')}</button>
-        <button class="text-action" data-registration="${attr(resource.id)}">${tr('registrationHelp')}</button>
-        <button class="text-action" data-report="${attr(resource.id)}">${tr('reportIncorrect')}</button>
-      </div>
-    </details>
-  </article>`;
+  return tr('eligibilityResearchPending');
 }
 
 function resourceCard(raw, options = {}) {
-  if (state.mode === 'helper' && !options.forceFull) return helperResourceCard(raw);
   const resource = normalizeResource(raw, state.lang);
   const schedule = scheduleDisplay(resource);
   const localProgram = localProgramForResource(resource, state.location);
@@ -966,16 +1020,15 @@ function resourceCard(raw, options = {}) {
   const applicationLink = resource.applicationLinks.find(link => link.type === 'application') || resource.applicationLinks[0];
   const application = safeUrl(applicationLink?.url || resource.registrationUrl);
   const applicationLabel = applicationLink
-    ? (state.lang === 'en' && applicationLink.label) || tr({
-        application: 'startApplication',
-        eligibility: 'checkEligibility',
-        questionnaire: 'completeQuestionnaire',
-        appointment: 'scheduleAppointment',
-        download: 'downloadApplication',
-        documents: 'viewRequiredDocuments',
-        contact: 'contactIntake',
-        instructions: 'officialWebsite'
-      }[applicationLink.type] || 'openApplication')
+    ? applicationLink.label || tr({
+      application: 'startApplication',
+      eligibility: 'checkEligibility',
+      questionnaire: 'completeQuestionnaire',
+      appointment: 'scheduleAppointment',
+      download: 'downloadApplication',
+      documents: 'viewRequiredDocuments',
+      contact: 'contactIntake'
+    }[applicationLink.type] || 'openApplication')
     : tr('officialApplication');
   const address = resource.address || tr('addressUnavailable');
   const verificationDate = resource.lastVerified
@@ -986,39 +1039,31 @@ function resourceCard(raw, options = {}) {
   return `<article class="resource-card category-${attr(resource.category)}" data-resource-card="${attr(resource.id)}">
     <div class="card-top">
       <span class="tag">${categoryIcon(resource.category)} ${categoryLabel(resource.category)}</span>
-      <span class="result-type-badge">${tr('resourceTypeLocal')}</span>
       <span class="verification-badge ${schedule.status.code === 'hours_not_listed' ? 'uncertain' : 'confirmed'}"><span aria-hidden="true">${schedule.status.code === 'hours_not_listed' ? '!' : '✓'}</span>${schedule.label}</span>
     </div>
-    <div><h3>${esc(resource.name)}</h3>${resource.programName ? `<p class="program-name">${esc(resource.programName)}</p>` : ''}</div>
-    ${resource.description ? `<p class="description">${esc(resource.description)}</p>` : ''}
-    ${resource._rankExplanation ? `<p class="rank-explanation"><strong>${tr('whyPrioritized')}:</strong> ${esc(resource._rankExplanation)}</p>` : ''}
+    <div><h3>${esc(resource.name)}</h3></div>
     ${requestedAvailabilityMarkup(resource)}
     <dl class="resource-meta">
       <dt>${tr('address')}</dt><dd>${esc(address)}</dd>
-      <dt>${tr('locationEligibility')}</dt><dd>${tr(locationStatusKey(localProgram?.locationEligibility))}</dd>
       ${walkingDetails(resource) ? `<dt>${tr('distance')}</dt><dd>${esc(walkingDetails(resource))}</dd>` : ''}
       <dt>${tr('hours')}</dt><dd>${weeklyHoursBlock(resource)}</dd>
       <dt>${tr('availability')}</dt><dd>${availabilityText(resource)}</dd>
       <dt>${tr('eligibilitySummary')}</dt><dd>${esc(eligibilityDisplay(localProgram))}</dd>
-      <dt>${tr('registrationRequirement')}</dt><dd>${esc(state.lang === 'en' && resource.registrationRequirement ? resource.registrationRequirement : tr('registrationUseContact'))}</dd>
     </dl>
-    <p class="verification-line"><strong>${tr('lastVerified')}:</strong> ${esc(verificationDate)} · ${esc(verificationText(resource))}</p>
+    <p class="verification-line">${tr('lastVerified')}: ${esc(verificationDate)}</p>
     <div class="card-actions action-priority">
       ${resource.phone ? `<a class="primary" href="tel:${attr(phoneHref(resource.phone))}">☎ ${tr('call')}</a>` : ''}
-      <a class="secondary" href="${attr(directionsUrl(resource, 'walking'))}" target="_blank" rel="noopener noreferrer">⌖ ${tr('walkingDirections')}</a>
-      ${state.travelMode !== 'walking' ? `<a class="ghost" href="${attr(directionsUrl(resource))}" target="_blank" rel="noopener noreferrer">${state.travelMode === 'transit' ? tr('transitDirections') : tr('drivingDirections')}</a>` : ''}
       ${application ? `<a class="ghost" href="${attr(application)}" target="_blank" rel="noopener noreferrer">${esc(applicationLabel)} ↗</a>` : site ? `<a class="ghost" href="${attr(site)}" target="_blank" rel="noopener noreferrer">${tr('officialWebsite')} ↗</a>` : ''}
     </div>
+    ${directionsLinks(resource)}
     <div class="card-actions card-tools">
       <button class="text-action" data-requirements="${attr(resource.id)}">${tr('viewRequirements')}</button>
       <button class="text-action" data-eligibility="${attr(resource.id)}">${tr('checkEligibility')}</button>
       <button class="text-action" data-registration="${attr(resource.id)}">${tr('registrationHelp')}</button>
       <button class="text-action" data-report="${attr(resource.id)}">${tr('reportIncorrect')}</button>
       <button class="text-action" data-save="${attr(resource.id)}" aria-pressed="${state.saved.has(resource.id)}">${state.saved.has(resource.id) ? `★ ${tr('savedAction')}` : `☆ ${tr('save')}`}</button>
-      ${!options.compact && state.mode === 'helper' ? `
-        <button class="text-action" data-add-plan="${attr(resource.id)}" aria-pressed="${inPlan}">${inPlan ? tr('inHelperPlan') : tr('addToPlan')}</button>
-        <button class="text-action" data-compare="${attr(resource.id)}" aria-pressed="${compared}">${compared ? '✓ ' : ''}${tr('compare')}</button>` : ''}
     </div>
+    ${externalSearchLinks(resource)}
   </article>`;
 }
 
@@ -1040,41 +1085,215 @@ function comparisonPanel(resources) {
   </section>`;
 }
 
-function findPage() {
-  if (!state.searched) {
-    return `<main id="main" class="wrap section page local-help-page">
-      <div class="page-head">
-        <div><span class="eyebrow">${tr(state.mode === 'helper' ? 'helperEyebrow' : 'selfEyebrow')}</span>
-          <h1>${tr(state.mode === 'helper' ? 'helperHero' : 'localHelpTitle')}</h1>
-          <p>${tr(state.mode === 'helper' ? 'helperSubShort' : 'localHelpIntro')}</p>
-        </div>
-        ${communityLink()}
-      </div>
-      ${statusMessages()}
-      ${state.mode === 'helper'
-        ? `<div class="helper-layout"><div>${helperIntake()}</div>${state.helperPlan.length ? planPanel() : ''}</div>`
-        : `<section aria-label="Local resource search">${searchBox()}</section>`}
-      ${state.mode === 'self' ? `<p class="privacy-notice">${tr('gpsSessionOnly')}</p>` : ''}
-    </main>`;
+function planConstraintValue(name) {
+  return state.planConstraints?.[name] ?? '';
+}
+
+function decisionTimeText(resource) {
+  const status = availabilityText(resource);
+  const published = typeof resource.hours === 'string' ? resource.hours.trim() : '';
+  return published && !/not listed|unknown|varies/i.test(published)
+    ? `${status} · ${published}`
+    : status;
+}
+
+function decisionPlanPanel(resources) {
+  const plan = state.decisionPlan;
+  const title = tr('decisionTitle');
+  return `<section class="decision-planner" aria-labelledby="decision-plan-title">
+    <div class="section-head">
+      <div><span class="step-label">${tr('decisionEyebrow')}</span><h2 id="decision-plan-title">${title}</h2></div>
+    </div>
+    <p>${tr('actionPlanIntro')}</p>
+    <form id="actionPlanForm" class="constraint-grid">
+      <label><span>${tr('urgency')}</span><select name="urgency">
+        <option value="immediate" ${planConstraintValue('urgency') === 'immediate' ? 'selected' : ''}>${tr('urgencyImmediate')}</option>
+        <option value="today" ${planConstraintValue('urgency') === 'today' ? 'selected' : ''}>${tr('urgencyToday')}</option>
+        <option value="longTerm" ${planConstraintValue('urgency') === 'longTerm' ? 'selected' : ''}>${tr('urgencyLongTerm')}</option>
+      </select></label>
+      <label><span>${tr('availableDays')}</span><input name="availableDays" value="${attr(planConstraintValue('availableDays'))}" placeholder="${attr(tr('availableDaysPlaceholder'))}"></label>
+      <label><span>${tr('availableTimes')}</span><input name="availableTimes" value="${attr(planConstraintValue('availableTimes'))}" placeholder="${attr(tr('availableTimesPlaceholder'))}"></label>
+      <label><span>${tr('transportation')}</span><select name="transportation">
+        <option value="walking" ${planConstraintValue('transportation') === 'walking' ? 'selected' : ''}>${tr('walking')}</option>
+        <option value="transit" ${planConstraintValue('transportation') === 'transit' ? 'selected' : ''}>${tr('transit')}</option>
+        <option value="driving" ${planConstraintValue('transportation') === 'driving' ? 'selected' : ''}>${tr('driving')}</option>
+      </select></label>
+      <label><span>${tr('maximumDistance')}</span><input type="number" min="1" max="25" step="1" name="maxDistance" value="${attr(planConstraintValue('maxDistance'))}"></label>
+      <label><span>${tr('transportBudget')}</span><input type="number" min="0" step="0.01" name="transportationBudget" value="${attr(planConstraintValue('transportationBudget'))}"></label>
+      <label><span>${tr('walkingLimit')}</span><input type="number" min="0" step="0.1" name="walkingLimit" value="${attr(planConstraintValue('walkingLimit'))}"></label>
+      <label><span>${tr('applicationDeadline')}</span><input type="date" name="deadline" value="${attr(planConstraintValue('deadline'))}"></label>
+      <label class="wide"><span>${tr('physicalLimitations')}</span><input name="physicalLimitations" value="${attr(planConstraintValue('physicalLimitations'))}"></label>
+      <label class="filter-check"><input type="checkbox" name="wheelchairAccessible" ${planConstraintValue('wheelchairAccessible') ? 'checked' : ''}><span>${tr('wheelchairAccessible')}</span></label>
+      <label class="filter-check"><input type="checkbox" name="childcareNeeded" ${planConstraintValue('childcareNeeded') ? 'checked' : ''}><span>${tr('childcareNeeded')}</span></label>
+      <button class="primary wide" type="submit" ${resources.length ? '' : 'disabled'}>${tr('generatePlan')}</button>
+    </form>
+    ${plan ? `<div class="generated-plan" aria-live="polite">
+      <h3>${tr('yourActionPlan')}</h3>
+      ${plan.steps.length ? `<ol>${plan.steps.map(step => {
+        const resource = step.resourceId ? resources.find(item => item.id === step.resourceId) : null;
+        const exactTime = resource ? decisionTimeText(resource) : '';
+        const selectedReason = resource
+          ? tr('decisionWhySelectedNoDistance', {
+            category: categoryLabel(resource.category),
+            status: exactTime
+          })
+          : step.reason;
+        return `<li>
+        <strong>${esc(step.title)}</strong>
+        <p>${esc(step.action)}</p>
+        ${exactTime ? `<p><strong>${tr('timing')}:</strong> ${esc(exactTime)}</p>` : step.timing ? `<p><strong>${tr('timing')}:</strong> ${esc(step.timing)}</p>` : ''}
+        ${resource ? directionsLinks(resource) : ''}
+        <p><strong>${tr('decisionWhyGo')}:</strong> ${esc(selectedReason)}</p>
+      </li>`;
+      }).join('')}</ol>` : `<div class="empty-state">${tr('noFeasiblePlan')}</div>`}
+      ${plan.excluded.length ? `<details><summary>${tr('excludedResults', { count: plan.excluded.length })}</summary><ul>${plan.excluded.map(item => `<li><strong>${esc(item.name)}</strong>: ${esc(item.reasons.join('; '))}</li>`).join('')}</ul></details>` : ''}
+      <p class="privacy-notice">${tr('planNoGuarantee')}</p>
+    </div>` : ''}
+  </section>`;
+}
+
+function decisionPage() {
+  const resources = allResults();
+  return `<main id="main" class="wrap section page decision-page">
+    <h1>${tr('navDecision')}</h1>
+    <p class="lead">${tr('decisionPageIntro')}</p>
+    ${resources.length
+      ? decisionPlanPanel(resources)
+      : `<section class="decision-empty"><h2>${tr('decisionNeedResources')}</h2><p>${tr('decisionNeedResourcesText')}</p><button class="primary" data-page="find">${tr('navFind')}</button></section>`}
+  </main>`;
+}
+
+function activeNationwideQuestions() {
+  const needs = new Set(state.nationwideQuiz.answers.needs || []);
+  const includeAll = !needs.size;
+  const ids = new Set(['needs']);
+  if (includeAll || needs.has('jobs')) ['ageGroup', 'status', 'lowIncome'].forEach(id => ids.add(id));
+  if (includeAll || needs.has('education')) ['student', 'status', 'militaryRole'].forEach(id => ids.add(id));
+  if (includeAll || needs.has('health')) {
+    ['usResident', 'status', 'incarcerated', 'medicare', 'militaryRole', 'dishonorableDischarge']
+      .forEach(id => ids.add(id));
   }
+  if (includeAll || needs.has('disability')) ['disabilityLongTerm', 'workHistory'].forEach(id => ids.add(id));
+  if (includeAll || needs.has('veteran')) {
+    ['militaryRole', 'dishonorableDischarge', 'serviceCondition'].forEach(id => ids.add(id));
+  }
+  if (includeAll || needs.has('internet')) ids.add('lifelinePath');
+  if (includeAll || needs.has('benefits')) ['lifelinePath', 'taxAgi'].forEach(id => ids.add(id));
+  return nationwideQuizQuestions.filter(question => ids.has(question.id));
+}
+
+function quizOptions(question) {
+  if (question.type === 'yesNo') {
+    return [
+      ['yes', 'yes'],
+      ['no', 'no'],
+      ['unsure', 'unsure']
+    ];
+  }
+  return question.options || [];
+}
+
+function nationwideQuizQuestion(question) {
+  const answer = state.nationwideQuiz.answers[question.id];
+  if (question.type === 'multi') {
+    const selected = new Set(Array.isArray(answer) ? answer : []);
+    return `<fieldset class="quiz-options quiz-multi">
+      <legend>${tr(question.labelKey)}</legend>
+      ${question.options.map(([value, key]) => `<label>
+        <input type="checkbox" name="${attr(question.id)}" value="${attr(value)}" ${selected.has(value) ? 'checked' : ''}>
+        <span>${tr(key)}</span>
+      </label>`).join('')}
+    </fieldset>`;
+  }
+  return `<label class="quiz-select">
+    <span>${tr(question.labelKey)}</span>
+    <select name="${attr(question.id)}" required>
+      <option value="">${tr('chooseAnswer')}</option>
+      ${quizOptions(question).map(([value, key]) =>
+        `<option value="${attr(value)}" ${answer === value ? 'selected' : ''}>${tr(key)}</option>`).join('')}
+    </select>
+  </label>`;
+}
+
+function shortResourceText(resource) {
+  const text = String(resource.serviceOffered || resource.description || '').trim();
+  const sentence = text.split(/(?<=[.!?])\s+/)[0] || text;
+  return sentence.length > 150 ? `${sentence.slice(0, 147).trim()}…` : sentence;
+}
+
+function nationwideQuizResultCard(result) {
+  const resource = result.resource;
+  const primaryLink = resource.applicationLinks[0];
+  const website = safeUrl(primaryLink?.url || resource.officialWebsite || resource.website);
+  return `<article class="quiz-result-card status-${attr(result.status)}">
+    <div class="card-top">
+      <span class="tag">${categoryIcon(resource.category)} ${categoryLabel(resource.category)}</span>
+      <span class="quiz-match">${tr(`quizStatus${result.status[0].toUpperCase()}${result.status.slice(1)}`)}</span>
+    </div>
+    <h3>${esc(resource.name)}</h3>
+    <p>${esc(shortResourceText(resource))}</p>
+    ${result.reasons.length ? `<ul>${result.reasons.slice(0, 3).map(reason => `<li>${tr(reason)}</li>`).join('')}</ul>` : ''}
+    ${result.unknownFields.length ? `<p class="quiz-unknown">${tr('quizConfirmDetails')}</p>` : ''}
+    <div class="card-actions">
+      ${website ? `<a class="primary" href="${attr(website)}" target="_blank" rel="noopener noreferrer">${tr('tryApplication')} ↗</a>` : ''}
+      <button class="ghost" data-save="${attr(resource.id)}">${tr('save')}</button>
+    </div>
+  </article>`;
+}
+
+function nationwideQuizPanel({ showResults = true } = {}) {
+  const questions = activeNationwideQuestions();
+  const step = Math.min(state.nationwideQuiz.step, Math.max(0, questions.length - 1));
+  const question = questions[step];
+  const normalized = freshResources(nationwideResources)
+    .filter(resource => !resource.requiresLocalProvider)
+    .map(resource => normalizeResource(resource, state.lang));
+  const results = state.nationwideQuiz.completed
+    ? evaluateNationwideResources(normalized, state.nationwideQuiz.answers)
+    : [];
+  return `<section class="nationwide-quiz" aria-labelledby="nationwide-quiz-title">
+    <span class="eyebrow">${tr('quizEyebrow')}</span>
+    <h2 id="nationwide-quiz-title">${tr('quizTitle')}</h2>
+    <p>${tr('quizIntro')}</p>
+    ${state.nationwideQuiz.completed ? `
+      <div class="quiz-complete-actions">
+        <p><strong>${tr('quizMatchesFound', { count: results.length })}</strong></p>
+        <button class="ghost" data-quiz-reset>${tr('restartQuiz')}</button>
+      </div>
+      ${showResults ? `<div class="resource-list quiz-results">${results.length
+        ? results.map(nationwideQuizResultCard).join('')
+        : `<div class="empty-state">${tr('quizNoMatches')}</div>`}</div>` : ''}
+    ` : `
+      <div class="quiz-progress" aria-label="${attr(tr('answerQuestion', { current: step + 1, total: questions.length }))}">
+        <span style="width:${Math.round((step + 1) / questions.length * 100)}%"></span>
+      </div>
+      <form id="nationwideQuizForm">
+        <p class="step-label">${tr('answerQuestion', { current: step + 1, total: questions.length })}</p>
+        ${nationwideQuizQuestion(question)}
+        <div class="quiz-nav">
+          <button type="button" class="ghost" data-quiz-back ${step ? '' : 'disabled'}>${tr('back')}</button>
+          <button type="submit" class="primary">${step + 1 === questions.length ? tr('seeMatches') : tr('continue')}</button>
+        </div>
+      </form>
+    `}
+    <p class="privacy-notice">${tr('quizPrivacy')}</p>
+  </section>`;
+}
+
+function findPage() {
   const resources = allResults();
   const visibleResources = resources.slice(0, state.visibleResults);
   return `<main id="main" class="wrap section page">
-    <div class="page-head">
-      <div><span class="eyebrow">${state.mode === 'helper' ? tr('helperEyebrow') : tr('selfEyebrow')}</span><h1>${tr('searchResults')}</h1>
-        ${state.searched ? `<p>${tr('resultsFor', { need: searchNeed(), location: state.location })}</p>` : `<p>${tr('noHomeResources')}</p>`}
-      </div>
-    </div>
+    <div class="page-head"><h1>${tr('navFind')}</h1></div>
     ${statusMessages()}
-    ${state.mode === 'helper'
-      ? `<div class="search-actions helper-result-actions"><button class="secondary helper-edit-search" data-helper-edit>${tr('editHelperSearch')}</button>${filterButton('local')}</div>${filtersPanel()}`
-      : searchBox(true)}
+    ${searchBox(true)}
+    ${state.searched ? filtersPanel() : ''}
     ${state.loading ? `<div class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span><strong>${tr('loading')}</strong></div>` : ''}
     ${state.discoveryStatus === 'discovering' ? `<div class="cache-state">${tr('discoveryRunning')}</div>` : ''}
-    ${state.mode === 'helper' ? '' : comparisonPanel(resources)}
-    <div class="${state.mode === 'helper' && state.searched ? 'results-layout' : ''}">
+    ${comparisonPanel(resources)}
+    <div>
       <section aria-labelledby="resource-list-title">
-        ${state.searched ? `<div class="section-head results-heading"><div><h2 id="resource-list-title">${tr('resultsCount', { count: resources.length })}</h2><small>${tr('everyResultSourced')}</small></div>
+        ${state.searched ? `<div class="section-head results-heading"><div><h2 id="resource-list-title">${tr('resultsCount', { count: resources.length })}</h2></div>
           <label class="sort-control"><span>${tr('sortBy')}</span><select id="sortBy">
             <option value="nearest" ${state.sortBy === 'nearest' ? 'selected' : ''}>${tr('sortNearest')}</option>
             <option value="farthest" ${state.sortBy === 'farthest' ? 'selected' : ''}>${tr('sortFarthest')}</option>
@@ -1085,8 +1304,8 @@ function findPage() {
           ${visibleResources.length < resources.length ? `<button class="secondary load-more" data-load-more>${tr('loadMore', { remaining: resources.length - visibleResources.length })}</button>` : ''}`
           : `<div class="empty-state">${tr('noHomeResources')}</div>`}
       </section>
-      ${state.mode === 'helper' && state.searched ? planPanel() : ''}
     </div>
+    ${state.searched ? nationwideQuizPanel({ showResults: true }) : ''}
   </main>`;
 }
 
@@ -1121,10 +1340,23 @@ function statusCode(value) {
 }
 
 function planPanel() {
-  if (!state.helperPlan.length) return '';
+  const created = state.helperPlan[0]?.planCreated;
+  const helperNeeds = (state.helperIntake.serviceCategories || [])
+    .map(categoryLabel)
+    .join(', ') || searchNeed() || tr('notEntered');
   return `<aside class="plan-panel" aria-labelledby="plan-title">
     <div class="section-head"><div><span class="step-label">${tr('planLocal', { count: state.helperPlan.length })}</span><h2 id="plan-title">${tr('resourcePlan')}</h2></div></div>
-    <div class="plan-items">${state.helperPlan.map(planItem).join('')}</div>
+    <p><strong>${tr('need')}:</strong> ${esc(helperNeeds)}</p>
+    <p><strong>${tr('location')}:</strong> ${esc(state.helperIntake.location || state.location || tr('notEntered'))}</p>
+    ${created ? `<p class="plan-time">${tr('created')} ${esc(new Date(created).toLocaleString(state.lang))}<br>${tr('updated')} ${esc(new Date().toLocaleString(state.lang))}</p>` : ''}
+    <div class="plan-items">${state.helperPlan.length ? state.helperPlan.map(planItem).join('') : `<p class="empty-plan">${tr('planEmpty')}</p>`}</div>
+    <div class="plan-actions">
+      <button class="secondary" data-copy-plan ${state.helperPlan.length ? '' : 'disabled'}>${tr('copyPlan')}</button>
+      <button class="secondary" data-share-plan ${state.helperPlan.length ? '' : 'disabled'}>${tr('sharePlan')}</button>
+      <button class="ghost" data-print-plan ${state.helperPlan.length ? '' : 'disabled'}>${tr('print')}</button>
+      <button class="danger-button" data-clear-plan ${state.helperPlan.length || Object.keys(state.helperIntake).length ? '' : 'disabled'}>${tr('clearPlan')}</button>
+    </div>
+    <p class="storage-note">${tr('planStorageWarning')}</p>
   </aside>`;
 }
 
@@ -1136,15 +1368,16 @@ function planItem(item) {
       ${STATUS_CODES.map(option => `<option value="${option}" ${code === option ? 'selected' : ''}>${tr(STATUS_KEYS[option])}</option>`).join('')}
     </select></label>
     <label>${tr('localNote')}<textarea rows="2" data-plan-note="${attr(item.id)}" placeholder="${attr(tr('localNotePlaceholder'))}">${esc(item.note || '')}</textarea></label>
+    <label>${tr('questionsToAsk')}<textarea rows="2" data-plan-questions="${attr(item.id)}" placeholder="${attr(tr('questionsToAskPlaceholder'))}">${esc(item.questions || '')}</textarea></label>
+    <details><summary>${tr('callingScript')}</summary><p>${tr('callingScriptText', { program: item.name })}</p></details>
     <button class="text-action" data-remove-plan="${attr(item.id)}">${tr('remove')}</button>
   </article>`;
 }
 
-function nationwideCard(raw, match = null) {
+function nationwideCard(raw) {
   const resource = normalizeResource(raw, state.lang);
   const primaryLink = resource.applicationLinks[0];
   const website = safeUrl(primaryLink?.url || resource.officialWebsite || resource.website);
-  const eligibilitySource = safeUrl(resource.eligibilitySourceUrl);
   const eligibilityLabel = resource.eligibilityStatus === 'structured'
     ? resource.eligibilitySummary
     : resource.requiresLocalProvider
@@ -1152,46 +1385,27 @@ function nationwideCard(raw, match = null) {
     : resource.eligibilityStatus === 'open'
       ? tr('onlineEligibilityOpen')
       : tr('onlineEligibilityVaries');
-  const matchLabel = match ? tr({
-    likely: 'matchLikely',
-    possible: 'matchPossible',
-    'more-info': 'matchMoreInfo',
-    unlikely: 'matchUnlikely'
-  }[match.code] || 'matchMoreInfo') : '';
   return `<article class="resource-card nationwide-card category-${attr(resource.category)}" data-resource-card="${attr(resource.id)}">
     <div class="card-top">
       <span class="tag">${categoryIcon(resource.category)} ${categoryLabel(resource.category)}</span>
-      <span class="result-type-badge">${tr(resource.eligibilityType === 'provider-directory' ? 'resourceTypeDirectory' : 'resourceTypeBenefit')}</span>
       <span class="verification-badge confirmed"><span aria-hidden="true">✓</span>${tr('nationwideAccess')}</span>
     </div>
     <div><h2>${esc(resource.name)}</h2></div>
     <p class="description">${esc(resource.serviceOffered || resource.description)}</p>
-    ${match ? `<section class="match-explanation" aria-label="${attr(matchLabel)}">
-      <strong class="match-label ${attr(match.code)}">${esc(matchLabel)}</strong>
-      <p><strong>${tr('locationEligibility')}:</strong> ${tr(locationStatusKey({ code: match.locationCode }))}</p>
-      ${match.matched.length ? `<p><strong>${tr('whatMatched')}:</strong> ${esc(match.matched.join('; '))}</p>` : ''}
-      ${match.unknown.length ? `<p><strong>${tr('whatNeedsConfirmation')}:</strong> ${esc(match.unknown.join('; '))}</p>` : ''}
-      ${match.problems.length ? `<p><strong>${tr('whatMayNotMatch')}:</strong> ${esc(match.problems.join('; '))}</p>` : ''}
-    </section>` : ''}
     <dl class="resource-meta">
-      <dt>${tr('nationwideAvailability')}</dt><dd>${esc(resource.nationwideAvailability)}</dd>
       <dt>${tr('whoItHelps')}</dt><dd>${esc(resource.whoItHelps || resource.eligibilitySummary)}</dd>
       <dt>${tr('eligibilitySummary')}</dt><dd>${esc(eligibilityLabel)}</dd>
       <dt>${tr('waysToApply')}</dt><dd>${esc(applicationMethods(resource.applicationMethods) || tr('confirmOrganization'))}</dd>
       <dt>${tr('cost')}</dt><dd>${esc(resource.freeStatus || tr('confirmOrganization'))}</dd>
       ${resource.applicationDeadline ? `<dt>${tr('applicationDeadline')}</dt><dd>${esc(resource.applicationDeadline)}</dd>` : ''}
-      <dt>${tr('eligibilityType')}</dt><dd>${esc(resource.eligibilityType)}</dd>
-      <dt>${tr('locationEligibility')}</dt><dd>${tr(resource.stateVariation ? 'locationRulesVary' : 'locationServesNationwide')}</dd>
-      <dt>${tr('officialSource')}</dt><dd>${esc(resource.officialSourceName)}</dd>
       <dt>${tr('documents')}</dt><dd>${resource.requiredDocuments.length
         ? `<ul>${resource.requiredDocuments.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
         : esc(tr('nonePublished'))}</dd>
     </dl>
     ${resource.requiresLocalProvider ? `<p class="local-provider-note">${tr('localProviderExplanation')}</p>` : ''}
     ${resource.applicationSteps.length ? `<details class="online-steps"><summary>${tr('applicationProcess')}</summary><ol>${resource.applicationSteps.map(step => `<li>${esc(step)}</li>`).join('')}</ol></details>` : ''}
-    <p class="verification-line"><strong>${tr('eligibilityReviewed')}:</strong> ${esc(resource.lastEligibilityVerified || resource.eligibilityLastVerified)} · ${tr('confidenceLabel', { value: resource.eligibilityConfidence })}</p>
+    <p class="verification-line"><strong>${tr('lastVerified')}:</strong> ${esc(resource.lastVerified || resource.applicationLastVerified)}</p>
     <div class="card-actions action-priority">
-      ${eligibilitySource ? `<a class="secondary" href="${attr(eligibilitySource)}" target="_blank" rel="noopener noreferrer">${tr('officialEligibilitySource')} ↗</a>` : ''}
       ${resource.phone ? `<a class="primary" href="tel:${attr(phoneHref(resource.phone))}">☎ ${tr('call')}</a>` : ''}
       ${website ? `<a class="${resource.phone ? 'secondary' : 'primary'}" href="${attr(website)}" target="_blank" rel="noopener noreferrer">${esc(primaryLink?.label || tr('openOfficialResource'))} ↗</a>` : ''}
       <button class="ghost" data-save="${attr(resource.id)}" aria-pressed="${state.saved.has(resource.id)}">${state.saved.has(resource.id) ? `★ ${tr('savedAction')}` : `☆ ${tr('save')}`}</button>
@@ -1199,201 +1413,25 @@ function nationwideCard(raw, match = null) {
   </article>`;
 }
 
-const US_STATE_OPTIONS = [
-  ['AL', 'Alabama'], ['AK', 'Alaska'], ['AZ', 'Arizona'], ['AR', 'Arkansas'], ['CA', 'California'],
-  ['CO', 'Colorado'], ['CT', 'Connecticut'], ['DE', 'Delaware'], ['DC', 'District of Columbia'],
-  ['FL', 'Florida'], ['GA', 'Georgia'], ['HI', 'Hawaii'], ['ID', 'Idaho'], ['IL', 'Illinois'],
-  ['IN', 'Indiana'], ['IA', 'Iowa'], ['KS', 'Kansas'], ['KY', 'Kentucky'], ['LA', 'Louisiana'],
-  ['ME', 'Maine'], ['MD', 'Maryland'], ['MA', 'Massachusetts'], ['MI', 'Michigan'], ['MN', 'Minnesota'],
-  ['MS', 'Mississippi'], ['MO', 'Missouri'], ['MT', 'Montana'], ['NE', 'Nebraska'], ['NV', 'Nevada'],
-  ['NH', 'New Hampshire'], ['NJ', 'New Jersey'], ['NM', 'New Mexico'], ['NY', 'New York'],
-  ['NC', 'North Carolina'], ['ND', 'North Dakota'], ['OH', 'Ohio'], ['OK', 'Oklahoma'],
-  ['OR', 'Oregon'], ['PA', 'Pennsylvania'], ['RI', 'Rhode Island'], ['SC', 'South Carolina'],
-  ['SD', 'South Dakota'], ['TN', 'Tennessee'], ['TX', 'Texas'], ['UT', 'Utah'], ['VT', 'Vermont'],
-  ['VA', 'Virginia'], ['WA', 'Washington'], ['WV', 'West Virginia'], ['WI', 'Wisconsin'], ['WY', 'Wyoming'],
-  ['PR', 'Puerto Rico'], ['OTHER', 'Another U.S. territory']
-];
-
-function nationwideQuestionInput(question, value = '') {
-  if (question.type === 'number') {
-    return `<input id="nationwide-answer" name="answer" type="number" min="${question.min}" max="${question.max}" value="${attr(value)}" aria-describedby="quiz-question-help">`;
-  }
-  if (question.type === 'yesno') {
-    const thirdChoice = ['disabilityStatus', 'pregnancyOrYoungChild'].includes(question.id)
-      ? ['prefer-not', tr('preferNotAnswer')]
-      : ['not-sure', tr('notSure')];
-    const options = [['yes', tr('yes')], ['no', tr('no')], thirdChoice];
-    return `<div class="quiz-choice-grid">${options.map(([optionValue, label]) => {
-      const id = `quiz-${question.id}-${optionValue}`;
-      return `<label class="quiz-choice" for="${attr(id)}">
-        <input id="${attr(id)}" type="radio" name="answer" value="${attr(optionValue)}" ${String(value) === optionValue ? 'checked' : ''}>
-        <span>${esc(label)}</span>
-      </label>`;
-    }).join('')}</div>`;
-  }
-  const options = question.type === 'state'
-    ? US_STATE_OPTIONS
-    : question.options;
-  return `<select id="nationwide-answer" name="answer" aria-describedby="quiz-question-help">
-    <option value="">${tr('chooseAnswer')}</option>
-    ${options.map(([optionValue, label]) => {
-      const optionKey = `quizOption_${question.id}_${String(optionValue).replace(/[^a-z0-9]+/gi, '_')}`;
-      const translated = question.type === 'state'
-        ? (optionValue === 'OTHER' ? tr('anotherTerritory') : label)
-        : tr(optionKey);
-      return `<option value="${attr(optionValue)}" ${String(value) === optionValue ? 'selected' : ''}>${esc(translated)}</option>`;
-    }).join('')}
-  </select>`;
-}
-
-function nationwideQuizPanel(nationalResources) {
-  const quiz = state.nationwideQuiz;
-  const answers = pruneConditionalAnswers(nationalResources, quiz.answers);
-  quiz.answers = answers;
-  const questions = conditionalEligibilityQuestions(nationalResources, answers).slice(0, 8);
-  if (quiz.completed) {
-    const matches = matchNationwidePrograms(nationalResources, answers);
-    return `<section class="nationwide-quiz quiz-results" aria-labelledby="quiz-title">
-      <div class="section-head"><div><span class="eyebrow">${tr('quizPreliminary')}</span><h2 id="quiz-title">${tr('quizResultsTitle')}</h2></div>
-        <div class="quiz-actions"><button class="ghost" data-quiz-clear>${tr('quizClear')}</button><button class="ghost" data-quiz-restart>${tr('quizStartOver')}</button></div></div>
-      <div class="notice"><strong>${tr('quizDisclaimerStrong')}</strong> ${tr('quizDisclaimerText')}</div>
-      <p>${tr('quizAnswersNotSaved')}</p>
-      <div class="resource-list quiz-match-list">${matches.map(({ resource, decision }) => nationwideCard(resource, decision)).join('')}</div>
-    </section>`;
-  }
-  if (!quiz.started) {
-    const selected = new Set(answers.needs || []);
-    return `<section class="nationwide-quiz" aria-labelledby="quiz-title">
-      <span class="eyebrow">${tr('quizOptional')}</span>
-      <h2 id="quiz-title">${tr('quizTitle')}</h2>
-      <p>${tr('quizIntro')}</p>
-      <div class="notice"><strong>${tr('quizPreliminaryOnly')}</strong> ${tr('quizPrivacy')}</div>
-      <form id="nationwideQuizNeeds">
-        <fieldset class="quiz-needs"><legend>${tr('quizNeedsLegend')}</legend>
-          ${CATEGORY_CONFIG.filter(item => !['all', 'other'].includes(item.id)).map(item => `<label class="filter-check">
-            <input type="checkbox" name="needs" value="${item.id}" ${selected.has(item.id) ? 'checked' : ''}>
-            <span>${categoryIcon(item.id)} ${tr(item.key)}</span>
-          </label>`).join('')}
-        </fieldset>
-        <button class="primary" type="submit">${tr('quizStart')}</button>
-      </form>
-    </section>`;
-  }
-  const question = questions[quiz.step];
-  if (!question) {
-    if (!questions.length) {
-      return `<section class="nationwide-quiz" aria-labelledby="quiz-title">
-        <h2 id="quiz-title">${tr('quizTitle')}</h2>
-        <div class="error-state">${tr('quizRenderError')}</div>
-        <button class="ghost" data-quiz-clear>${tr('quizClear')}</button>
-      </section>`;
-    }
-    quiz.completed = true;
-    return nationwideQuizPanel(nationalResources);
-  }
-  const value = answers[question.id] ?? '';
-  return `<section class="nationwide-quiz" aria-labelledby="quiz-title">
-    <span class="eyebrow">${tr('quizProgress', { current: quiz.step + 1, total: questions.length })}</span>
-    <h2 id="quiz-title">${tr('quizTitle')}</h2>
-    <form id="nationwideQuizQuestion" data-question-id="${attr(question.id)}">
-      ${question.type === 'yesno'
-        ? `<fieldset class="quiz-choice-fieldset"><legend>${esc(tr(`quizQuestion_${question.id}`))}</legend>
-          ${question.help ? `<p class="field-help" id="quiz-question-help">${esc(tr(`quizHelp_${question.id}`))}</p>` : ''}
-          ${nationwideQuestionInput(question, value)}
-        </fieldset>`
-        : `<label for="nationwide-answer"><strong>${esc(tr(`quizQuestion_${question.id}`))}</strong></label>
-          ${question.help ? `<p class="field-help" id="quiz-question-help">${esc(tr(`quizHelp_${question.id}`))}</p>` : '<span id="quiz-question-help" class="sr-only"></span>'}
-          ${nationwideQuestionInput(question, value)}`}
-      <div class="quiz-actions">
-        ${quiz.step ? `<button class="ghost" type="button" data-quiz-back>${tr('back')}</button>` : ''}
-        <button class="ghost" type="button" data-quiz-skip>${tr('quizSkip')}</button>
-        <button class="ghost" type="button" data-quiz-clear>${tr('quizClear')}</button>
-        <button class="primary" type="submit">${tr(quiz.step === questions.length - 1 ? 'quizSeeMatches' : 'next')}</button>
-      </div>
-    </form>
-  </section>`;
-}
-
-function onlineFiltersPanel(categoriesAvailable) {
-  if (!state.onlineFiltersOpen) return '';
-  const draft = state.onlineFilterDraft || { ...state.onlineFilters };
-  return `<section class="online-filters filters-panel" id="nationwide-filter-panel" aria-label="${attr(tr('nationwideFilters'))}">
-    <div class="filter-panel-head"><h3>${tr('filters')}</h3><button class="text-btn" type="button" data-close-filters="online">${tr('close')}</button></div>
-    <div class="filter-grid">
-      <label><span>${tr('category')}</span><select data-online-filter-draft="category">
-        <option value="all">${tr('categoryAll')}</option>
-        ${categoriesAvailable.map(category => `<option value="${attr(category)}" ${draft.category === category ? 'selected' : ''}>${categoryLabel(category)}</option>`).join('')}
-      </select></label>
-      <label><span>${tr('onlineEligibilityFilter')}</span><select data-online-filter-draft="eligibility">
-        <option value="all">${tr('filterAll')}</option>
-        <option value="open" ${draft.eligibility === 'open' ? 'selected' : ''}>${tr('onlineEligibilityOpen')}</option>
-        <option value="structured" ${draft.eligibility === 'structured' ? 'selected' : ''}>${tr('onlineEligibilityStructured')}</option>
-        <option value="varies" ${draft.eligibility === 'varies' ? 'selected' : ''}>${tr('onlineEligibilityVaries')}</option>
-        <option value="localProvider" ${draft.eligibility === 'localProvider' ? 'selected' : ''}>${tr('onlineEligibilityLocalProvider')}</option>
-      </select></label>
-      <label><span>${tr('applicationMethodFilter')}</span><select data-online-filter-draft="applicationMethod">
-        <option value="all">${tr('filterAll')}</option>
-        <option value="online" ${draft.applicationMethod === 'online' ? 'selected' : ''}>${tr('applyOnline')}</option>
-        <option value="phone" ${draft.applicationMethod === 'phone' ? 'selected' : ''}>${tr('applyByPhone')}</option>
-        <option value="mail" ${draft.applicationMethod === 'mail' ? 'selected' : ''}>${tr('applyByMail')}</option>
-        <option value="inPerson" ${draft.applicationMethod === 'inPerson' ? 'selected' : ''}>${tr('applyInPerson')}</option>
-        <option value="multiple" ${draft.applicationMethod === 'multiple' ? 'selected' : ''}>${tr('multipleMethods')}</option>
-      </select></label>
-    </div>
-    <div class="filter-actions">
-      <button class="primary" type="button" data-apply-filters="online">${tr('applyFilters')}</button>
-      <button class="ghost" type="button" data-clear-filters="online">${tr('clearFilters')}</button>
-      <button class="ghost" type="button" data-close-filters="online">${tr('close')}</button>
-    </div>
-  </section>`;
-}
-
 function nationwidePage() {
-  const normalized = freshResources(sourceResources.filter(resource => resource.scope !== 'location'))
-    .map(resource => normalizeResource(resource, state.lang));
-  const categoriesAvailable = [...new Set(normalized
-    .map(resource => resource.category)
-    .filter(category => category !== 'all'))].sort();
-  const filtered = normalized
-    .filter(resource => state.onlineFilters.category === 'all'
-      || resource.category === state.onlineFilters.category
-      || resource.services.includes(state.onlineFilters.category))
-    .filter(resource => {
-      if (state.onlineFilters.eligibility === 'all') return true;
-      if (state.onlineFilters.eligibility === 'localProvider') return resource.requiresLocalProvider;
-      return resource.eligibilityStatus === state.onlineFilters.eligibility;
-    })
-    .filter(resource => state.onlineFilters.applicationMethod === 'all'
-      || (state.onlineFilters.applicationMethod === 'multiple'
-        ? resource.applicationMethods.length > 1
-        : resource.applicationMethods.includes(state.onlineFilters.applicationMethod)))
-    .sort((a, b) => a.name.localeCompare(b.name, state.lang, { sensitivity: 'base' }));
   return `<main id="main" class="wrap section page nationwide-page">
-    <span class="eyebrow">${tr('nationwideEyebrow')}</span>
     <h1>${tr('nationwideTitle')}</h1>
-    <p class="lead">${tr('nationwideIntro')}</p>
-    ${statusMessages()}
-    ${nationwideQuizPanel(normalized)}
-    <div class="section-head nationwide-browse-head"><div><span class="eyebrow">${tr('officialSources')}</span><h2>${tr('browseNationwide')}</h2></div>${filterButton('online')}</div>
-    ${onlineFiltersPanel(categoriesAvailable)}
-    <p class="results-summary">${tr('resultsCount', { count: filtered.length })}</p>
-    <div class="resource-list nationwide-list">${filtered.length
-      ? filtered.map(resource => nationwideCard(resource)).join('')
-      : `<div class="empty-state">${tr('noOnlineResults')}</div>`}</div>
+    ${nationwideQuizPanel({ showResults: true })}
   </main>`;
 }
 
 function savedPage() {
-  const available = mergeDuplicates([...state.savedResources, ...state.liveResults, ...sourceResources])
+  const available = mergeDuplicates([...state.liveResults, ...sourceResources])
     .filter(resource => String(resource.id) !== '211')
-    .map(resource => normalizeResource(resource, state.lang))
-    .filter(isDisplayableResource);
+    .filter(resource => resourceIsFresh(resource))
+    .map(resource => normalizeResource(resource, state.lang));
   const saved = available.filter(resource => state.saved.has(resource.id));
+  const unavailableCount = [...state.saved].filter(id => !available.some(resource => resource.id === id)).length;
   return `<main id="main" class="wrap section page">
-    <div class="page-head"><div><span class="eyebrow">${tr('savedEyebrow')}</span><h1>${tr('savedTitle')}</h1></div>
-      ${saved.length ? `<button class="danger-button" data-clear-saved>${tr('clearSaved')}</button>` : ''}</div>
+    <div class="page-head"><h1>${tr('savedTitle')}</h1></div>
+    ${unavailableCount ? `<div class="error-state">${tr('savedNeedsVerification', { count: unavailableCount })} <button class="ghost" data-retry-saved>${tr('retryVerification')}</button></div>` : ''}
     <div class="resource-list">${saved.length ? saved.map(resource =>
-      resource.scope !== 'location' ? nationwideCard(resource) : resourceCard(resource, { forceFull: true })).join('') : `<div class="empty-state">${tr('savedEmpty')}</div>`}</div>
+      resource.scope === 'nationwide-online' ? nationwideCard(resource) : resourceCard(resource)).join('') : `<div class="empty-state">${tr('savedEmpty')}</div>`}</div>
   </main>`;
 }
 
@@ -1742,15 +1780,6 @@ function drawer(content) {
 function chatRecommendation(resource, language) {
   const normalized = normalizeResource(resource, language);
   const website = safeUrl(normalized.registrationUrl || normalized.officialWebsite || normalized.website);
-  const local = normalized.scope === 'location'
-    ? localProgramForResource(normalized, state.location)
-    : null;
-  const locationLabel = normalized.scope === 'location'
-    ? (normalized.address || normalized.serviceAreas.join(', ') || tr('addressUnavailable', {}, language))
-    : tr('nationwideAccess', {}, language);
-  const eligibilityLabel = local
-    ? eligibilityDisplay(local, language)
-    : (normalized.whoItHelps || normalized.eligibilitySummary || tr('eligibilityResearchPending', {}, language));
   const schedule = resourceScheduleState(normalized);
   const scheduleText = schedule.code === 'open_now'
     ? tr('openNow', {}, language)
@@ -1765,15 +1794,9 @@ function chatRecommendation(resource, language) {
           : tr('closed', {}, language);
   return `<article class="chat-resource">
     <strong>${esc(normalized.name)}</strong>
-    <span>${esc(locationLabel)}</span>
+    <span>${esc(normalized.address || tr('addressUnavailable', {}, language))}</span>
     <span>${tr('hours', {}, language)}: ${esc(scheduleText)}</span>
-    <span>${tr('eligibility', {}, language)}: ${esc(eligibilityLabel)}</span>
-    <div class="card-actions">
-      ${normalized.phone ? `<a href="tel:${attr(phoneHref(normalized.phone))}">${tr('call', {}, language)}</a>` : ''}
-      ${normalized.scope === 'location' ? `<a href="${attr(directionsUrl(normalized, 'walking'))}" target="_blank" rel="noopener noreferrer">${tr('directions', {}, language)}</a>` : ''}
-      <button class="ghost" data-save="${attr(normalized.id)}" aria-pressed="${state.saved.has(normalized.id)}">${state.saved.has(normalized.id) ? `★ ${tr('savedAction', {}, language)}` : `☆ ${tr('save', {}, language)}`}</button>
-      ${website ? `<a href="${attr(website)}" target="_blank" rel="noopener noreferrer">${tr(normalized.registrationUrl ? 'officialApplication' : 'officialWebsite', {}, language)} ↗</a>` : ''}
-    </div>
+    ${website ? `<a href="${attr(website)}" target="_blank" rel="noopener noreferrer">${tr(normalized.registrationUrl ? 'officialApplication' : 'officialWebsite', {}, language)} ↗</a>` : ''}
   </article>`;
 }
 
@@ -1781,7 +1804,6 @@ function chat() {
   const opening = state.mode === 'helper' ? tr('assistantHelperOpening') : tr('assistantSelfOpening');
   return `<button class="chat-launcher" data-chat aria-expanded="${state.chatOpen}">${tr('assistantName')} <span aria-hidden="true">${state.chatOpen ? '×' : '✦'}</span></button>
     ${state.chatOpen ? `<section class="chat-panel" aria-label="${attr(tr('assistantName'))}"
-      aria-busy="${state.chatLoading}"
       data-response-ms="${state.chatMetrics.lastResponseMs === null ? '' : Math.round(state.chatMetrics.lastResponseMs)}"
       data-response-strategy="${attr(state.chatMetrics.strategy)}">
       <div class="chat-head"><strong>${tr('assistantName')}</strong><small>${tr('assistantSubtitle')}</small></div>
@@ -1794,150 +1816,31 @@ function chat() {
         ${state.chatLoading ? `<div class="assistant-message chat-loading" role="status"><span class="spinner" aria-hidden="true"></span>${tr('assistantLoading')}</div>` : ''}
       </div>
       <form id="chatForm"><label class="sr-only" for="chatInput">${tr('assistantName')}</label>
-        <input id="chatInput" maxlength="1000" autocomplete="off" placeholder="${attr(tr('chatPlaceholder'))}" ${state.chatLoading ? 'disabled' : ''}>
-        <button class="primary" type="submit" ${state.chatLoading ? 'disabled' : ''}>${tr('send')}</button>
+        <input id="chatInput" placeholder="${attr(tr('chatPlaceholder'))}">
+        <button class="primary">${tr('send')}</button>
       </form>
     </section>` : ''}`;
 }
 
-function chatResourceNode(resource, language) {
-  const normalized = normalizeResource(resource, language);
-  const card = document.createElement('article');
-  card.className = 'chat-resource';
-  const name = document.createElement('strong');
-  name.textContent = normalized.name;
-  card.append(name);
-  const location = document.createElement('span');
-  location.textContent = normalized.scope === 'location'
-    ? (normalized.address || normalized.serviceAreas.join(', ') || tr('addressUnavailable', {}, language))
-    : tr('nationwideAccess', {}, language);
-  card.append(location);
-  const actions = document.createElement('div');
-  actions.className = 'card-actions';
-  if (normalized.phone) {
-    const call = document.createElement('a');
-    call.href = `tel:${phoneHref(normalized.phone)}`;
-    call.textContent = tr('call', {}, language);
-    actions.append(call);
-  }
-  if (normalized.scope === 'location') {
-    const directions = document.createElement('a');
-    directions.href = directionsUrl(normalized, 'walking');
-    directions.target = '_blank';
-    directions.rel = 'noopener noreferrer';
-    directions.textContent = tr('directions', {}, language);
-    actions.append(directions);
-  }
-  const save = document.createElement('button');
-  save.type = 'button';
-  save.className = 'ghost';
-  save.dataset.save = normalized.id;
-  save.setAttribute('aria-pressed', String(state.saved.has(normalized.id)));
-  save.textContent = state.saved.has(normalized.id)
-    ? `★ ${tr('savedAction', {}, language)}`
-    : `☆ ${tr('save', {}, language)}`;
-  actions.append(save);
-  const officialUrl = safeUrl(normalized.registrationUrl || normalized.officialWebsite || normalized.website);
-  if (officialUrl) {
-    const official = document.createElement('a');
-    official.href = officialUrl;
-    official.target = '_blank';
-    official.rel = 'noopener noreferrer';
-    official.textContent = tr(normalized.registrationUrl ? 'officialApplication' : 'officialWebsite', {}, language);
-    actions.append(official);
-  }
-  card.append(actions);
-  return card;
-}
-
-function syncChatDom({ pageScrollY = window.scrollY, focusInput = false } = {}) {
-  const panel = document.querySelector('.chat-panel');
-  const messages = panel?.querySelector('.chat-messages');
-  if (!panel || !messages) return;
-  const fragment = document.createDocumentFragment();
-  const opening = document.createElement('p');
-  opening.className = 'assistant-message';
-  opening.textContent = state.mode === 'helper' ? tr('assistantHelperOpening') : tr('assistantSelfOpening');
-  fragment.append(opening);
-  for (const message of state.chatMessages) {
-    const item = document.createElement('div');
-    item.className = `${message.role}-message`;
-    item.lang = message.language === 'zh' ? 'zh-Hans' : (message.language || state.lang);
-    const text = document.createElement('p');
-    text.textContent = message.text;
-    item.append(text);
-    for (const resource of message.recommendations || []) {
-      item.append(chatResourceNode(resource, message.language || state.lang));
-    }
-    fragment.append(item);
-  }
-  if (state.chatLoading) {
-    const loading = document.createElement('div');
-    loading.className = 'assistant-message chat-loading';
-    loading.setAttribute('role', 'status');
-    const spinner = document.createElement('span');
-    spinner.className = 'spinner';
-    spinner.setAttribute('aria-hidden', 'true');
-    loading.append(spinner, document.createTextNode(tr('assistantLoading')));
-    fragment.append(loading);
-  }
-  messages.replaceChildren(fragment);
-  panel.setAttribute('aria-busy', String(state.chatLoading));
-  panel.dataset.responseMs = state.chatMetrics.lastResponseMs === null
-    ? ''
-    : String(Math.round(state.chatMetrics.lastResponseMs));
-  panel.dataset.responseStrategy = state.chatMetrics.strategy;
-  const input = panel.querySelector('#chatInput');
-  const submit = panel.querySelector('#chatForm button[type="submit"]');
-  if (input) input.disabled = state.chatLoading;
-  if (submit) submit.disabled = state.chatLoading;
-  requestAnimationFrame(() => {
-    messages.scrollTop = messages.scrollHeight;
-    if (focusInput && input) input.focus({ preventScroll: true });
-    if (Math.abs(window.scrollY - pageScrollY) > 1) window.scrollTo(window.scrollX, pageScrollY);
-  });
-}
-
 function footer() {
-  return `<footer><div class="wrap footer-inner"><div><strong>BridgeAid</strong><br><small>${tr('footerNotice')}</small></div>
-    <div class="footer-links">
-      <button data-page="saved">${tr('navSaved')} (${state.saved.size})</button>
-      <button data-page="privacy">${tr('navPrivacy')}</button>
-    </div>
-  </div></footer>`;
+  return `<footer><div class="wrap"><strong>BridgeAid</strong><br><small>${tr('footerNotice')}</small></div></footer>`;
 }
 
 function render(options = {}) {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-Hans' : state.lang;
   document.title = tr('appTitle');
-  const skipLink = document.querySelector('.skip-link');
-  if (skipLink) skipLink.textContent = tr('skipToContent');
-  const pageFactory = {
+  const page = {
     home: homePage,
     find: findPage,
+    decision: decisionPage,
     nationwide: nationwidePage,
     eligibility: eligibilityPage,
     registration: registrationPage,
     saved: savedPage,
     privacy: privacyPage
-  }[state.page] || homePage;
-  let page;
-  try {
-    page = pageFactory();
-  } catch (error) {
-    console.error('BridgeAid render failed', error);
-    app.innerHTML = `${header()}<main id="main" class="wrap section page"><div class="error-state">${tr('pageRenderError')}</div></main>${footer()}${modeSelector()}`;
-    return;
-  }
+  }[state.page]?.() || homePage();
   app.innerHTML = `${header()}${page}${footer()}${chat()}${requirementsPanel()}${reportPanel()}${modeSelector()}`;
   if (options.focus) requestAnimationFrame(() => document.querySelector(options.focus)?.focus());
-}
-
-function setPageRoute(page, { replace = false } = {}) {
-  state.page = page;
-  const nextHash = hashForPage(page);
-  if (window.location.hash === nextHash) return;
-  window.history[replace ? 'replaceState' : 'pushState'](null, '', nextHash);
 }
 
 async function researchMissingSchedules(resources) {
@@ -1953,24 +1856,14 @@ async function researchMissingSchedules(resources) {
     .slice(0, 5);
   if (!candidates.length) return pending;
   const checkedResults = await Promise.allSettled(candidates.map(resource => verifyResourceSchedule(resource)));
-  const checked = checkedResults.map((result, index) => {
-    if (result.status === 'fulfilled') return result.value;
-    const resource = candidates[index];
-    recordSearchDiagnostic('resource_verification_failed', {
-      resourceId: diagnosticFingerprint(resource.id),
-      code: result.reason?.code || result.reason?.name || 'RESOURCE_VERIFICATION_FAILED'
-    });
-    return {
-      ...resource,
-      scheduleVerificationStatus: 'verification_failed',
-      availabilityStatus: resource.weeklyHours ? resource.availabilityStatus : 'Schedule uncertain'
-    };
-  });
+  const checked = checkedResults
+    .filter(result => result.status === 'fulfilled')
+    .map(result => result.value);
   const updates = new Map(checked.map(resource => [resource.id, resource]));
   return pending.map(resource => updates.get(resource.id) || resource);
 }
 
-async function enrichStoredEvidence(point, { location } = {}) {
+async function enrichStoredEvidence(point, { key, requestId, location, quiet = false } = {}) {
   const locationKey = `${Number(point.lat).toFixed(4)},${Number(point.lng).toFixed(4)}`;
   return enrichmentCoordinator.run(`stored:${locationKey}`, async () => {
     let updated = await geocodeResourceAddresses(state.storedResults, {
@@ -2002,6 +1895,9 @@ async function enrichStoredEvidence(point, { location } = {}) {
         .map(result => [String(result.value.id), result.value]));
       updated = updated.map(resource => replacements.get(String(resource.id)) || resource);
     }
+    if (key && (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId)) return updated;
+    state.storedResults = updated;
+    if (state.searched && !quiet) render();
     return updated;
   });
 }
@@ -2010,119 +1906,135 @@ async function performNearbySearch({
   coordinates = null,
   quiet = false,
   key,
+  requestId,
   cache,
   cached,
   location,
   desired,
-  radius,
-  request
+  radius
 } = {}) {
-  if (!searchLifecycle.isCurrent(request)) return state.liveResults;
+  if (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId) return state.liveResults;
+  state.errorKey = '';
+  state.errorText = '';
+  state.locationSuggestions = [];
+  state.noticeKey = '';
+  state.loading = true;
+  state.discoveryStatus = 'discovering';
   recordSearchDiagnostic('search_started', { radius, desired });
-  const freshCached = cached && !cached.stale && cached.resources.length ? cached : null;
-  if (freshCached) {
-    state.liveResults = mergeSearchResults([], freshCached.resources, desired);
-    recordSearchDiagnostic('fresh_cache_rendered', { cachedCount: freshCached.resources.length });
+  if (!quiet) render();
+  // Cache age controls background refresh, while each resource's own
+  // verification date controls whether it is safe to display.
+  const usableCached = cached?.resources?.length ? cached : null;
+  const freshCached = usableCached && !usableCached.stale ? usableCached : null;
+  if (usableCached) {
+    state.liveResults = mergeSearchResults([], usableCached.resources, desired);
+    state.noticeKey = usableCached.stale ? 'cached' : '';
+    recordSearchDiagnostic('usable_cache_rendered', { cachedCount: usableCached.resources.length, staleSearch: usableCached.stale });
     if (!quiet) render();
   }
   if (state.offline) {
-    const hasResults = Boolean(freshCached || staticMatches().length);
-    completeSearchState(state, {
-      hasResults,
-      errorKey: hasResults ? '' : 'searchUnavailable'
-    });
-    searchLifecycle.finish(request);
+    state.loading = false;
+    state.discoveryStatus = usableCached || staticMatches().length ? 'verified-results-available' : 'unavailable';
+    if (!usableCached && !staticMatches().length) state.errorKey = 'searchUnavailable';
     if (!quiet) render();
     return state.liveResults;
   }
   try {
-    const point = coordinates
-      ? await reverseGeocodeLocation(coordinates).catch(() => ({ ...coordinates, label: location }))
-      : await geocodeLocation(location);
-    if (!searchLifecycle.isCurrent(request)) return state.liveResults;
+    const point = coordinates || await geocodeLocation(location);
+    if (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId) return state.liveResults;
     state.coordinates = { lat: point.lat, lng: point.lng };
-    state.locationContext = locationContext({ ...point, location: point.label || location });
     state.situationConstraints = parseSituation(`${state.otherNeed} ${state.situation}`, {
       location: state.location,
       coordinates: state.coordinates
     });
     state.resolvedLocation = point.label || location;
-    const canonicalCategory = [state.category || 'all', ...desired].join(':');
-    const canonicalKey = coordinateCacheKey(point, canonicalCategory, radius);
+    // The Overpass request retrieves every supported service category in one
+    // bounded area query. Cache that complete discovery batch by coordinates
+    // and radius so later category searches can reuse it without immediately
+    // hitting public providers again.
+    const canonicalKey = coordinateCacheKey(point, 'all', radius);
     const canonicalCached = canonicalKey ? readCachedSearch(safeObject(STORAGE.cache), canonicalKey) : null;
-    const reusableCached = canonicalCached && !canonicalCached.stale && canonicalCached.resources.length
+    const reusableCached = canonicalCached && canonicalCached.resources.length
       ? canonicalCached
-      : freshCached;
+      : usableCached;
     if (reusableCached) {
-      state.liveResults = mergeSearchResults(state.liveResults, reusableCached.resources, desired);
+      const reusableRows = desired.length
+        ? reusableCached.resources.filter(resource => desired.includes(resource.category))
+        : reusableCached.resources;
+      state.liveResults = mergeSearchResults(state.liveResults, reusableRows, desired);
       if (!quiet) render();
     }
-    void enrichStoredEvidence(point, { location }).then(updated => {
-      if (!searchLifecycle.isCurrent(request)) return;
-      state.storedResults = updated;
-      recordSearchDiagnostic('stored_evidence_enriched', { storedCount: updated.length });
-      if (state.searched && !quiet) render();
-    }).catch(error => {
-      recordSearchDiagnostic('stored_enrichment_failed', {
-        code: error?.code || error?.name || 'ENRICHMENT_FAILED'
-      });
-    });
-    let rows = await fetchNearbyResources({
+    void enrichStoredEvidence(point, { key, requestId, location, quiet });
+    const discoveredRows = await fetchNearbyResources({
       lat: point.lat,
       lng: point.lng,
-      radius
+      radius,
+      category: state.category || 'all',
+      location
     });
-    if (desired.length) rows = rows.filter(resource => desired.includes(resource.category));
-    rows = mergeSearchResults(reusableCached?.resources || [], rows, desired);
+    const completeDiscovery = mergeSearchResults(
+      reusableCached?.resources || [],
+      discoveredRows,
+      []
+    );
+    let rows = desired.length
+      ? completeDiscovery.filter(resource => desired.includes(resource.category))
+      : completeDiscovery;
+    rows = mergeSearchResults([], rows, desired);
     let updatedCache = writeCachedSearch(safeObject(STORAGE.cache), key, rows);
-    if (canonicalKey) updatedCache = writeCachedSearch(updatedCache, canonicalKey, rows);
+    if (canonicalKey) updatedCache = writeCachedSearch(updatedCache, canonicalKey, completeDiscovery);
     persist(STORAGE.cache, updatedCache);
     persist(STORAGE.searches, [...new Set([...safeArray(STORAGE.searches), location])].slice(-10));
-    if (!searchLifecycle.isCurrent(request)) return rows;
+    if (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId) return rows;
     state.liveResults = rows;
     state.discoveryStatus = rows.length || staticMatches().length ? 'verified-results-available' : 'no-results-yet';
     recordSearchDiagnostic('live_discovery_merged', { liveCount: rows.length });
     if (!quiet) render();
-    void enrichmentCoordinator.run(`hours:${key}`, () => researchMissingSchedules(rows))
-      .then(checked => {
-      if (!searchLifecycle.isCurrent(request)) return checked;
+    void enrichmentCoordinator.run(`hours:${key}:${requestId}`, async () => {
+      const checked = await researchMissingSchedules(rows);
       const complete = mergeSearchResults(state.liveResults, checked, desired);
       let checkedCache = writeCachedSearch(safeObject(STORAGE.cache), key, complete);
-      if (canonicalKey) checkedCache = writeCachedSearch(checkedCache, canonicalKey, complete);
+      if (canonicalKey) {
+        const completeCached = readCachedSearch(checkedCache, canonicalKey)?.resources || [];
+        checkedCache = writeCachedSearch(
+          checkedCache,
+          canonicalKey,
+          mergeSearchResults(completeCached, checked, [])
+        );
+      }
       persist(STORAGE.cache, checkedCache);
+      if (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId) return checked;
       state.liveResults = complete;
       recordSearchDiagnostic('verification_merge_completed', { verifiedCount: checked.length, total: complete.length });
       if (!quiet) render();
       return complete;
-    }).catch(error => {
-      recordSearchDiagnostic('verification_batch_failed', {
-        code: error?.code || error?.name || 'VERIFICATION_FAILED'
-      });
     });
   } catch (error) {
-    if (searchLifecycle.isCurrent(request)) {
-      const hasResults = Boolean(staticMatches().length || state.liveResults.length);
-      const outcome = searchFailureOutcome(error, hasResults);
-      state.errorKey = outcome.errorKey;
-      state.noticeKey = outcome.noticeKey;
-      if (outcome.errorKey === 'locationAmbiguous') {
+    if (state.activeSearchKey === key && state.activeSearchRequestId === requestId) {
+      const hasUsableResults = Boolean(staticMatches().length || state.liveResults.length);
+      if (error.code === 'AMBIGUOUS_LOCATION') {
+        state.errorKey = 'locationAmbiguous';
         state.locationSuggestions = Array.isArray(error.choices) ? error.choices : [];
+      } else if (error.code === 'LOCATION_NOT_FOUND') {
+        state.errorKey = 'locationNotFound';
+      } else if (!hasUsableResults) {
+        state.errorKey = 'searchUnavailable';
+      } else {
+        state.errorKey = '';
       }
-      state.discoveryStatus = hasResults ? 'verified-results-available' : 'unavailable';
-      recordSearchDiagnostic(outcome.partial ? 'live_discovery_partial' : 'search_failed', {
-        code: error?.code || error?.name || 'SEARCH_FAILED',
-        usableResultCount: allResults().length
-      });
+      state.discoveryStatus = hasUsableResults
+        ? 'verified-results-available'
+        : 'unavailable';
+      recordSearchDiagnostic('search_failed', { code: error.code || 'SEARCH_FAILED', message: error.message });
     }
   } finally {
-    if (searchLifecycle.isCurrent(request)) {
-      const hasResults = Boolean(state.liveResults.length || staticMatches().length);
-      completeSearchState(state, {
-        hasResults,
-        errorKey: state.errorKey,
-        noticeKey: state.noticeKey
-      });
-      searchLifecycle.finish(request);
+    if (state.activeSearchKey === key && state.activeSearchRequestId === requestId) {
+      state.loading = false;
+      if (state.discoveryStatus === 'discovering') {
+        state.discoveryStatus = state.liveResults.length || staticMatches().length
+          ? 'verified-results-available'
+          : 'no-results-yet';
+      }
       if (!quiet) render();
     }
   }
@@ -2146,110 +2058,123 @@ async function searchNearby({ coordinates = null, quiet = false } = {}) {
   });
   const cache = safeObject(STORAGE.cache);
   const cached = readCachedSearch(cache, key);
-  const request = searchLifecycle.begin(key);
-  beginSearchState(state, {
-    key,
-    requestId: request.id,
-    clearResults: true
-  });
+  const requestId = state.activeSearchRequestId + 1;
+  state.activeSearchKey = key;
+  state.activeSearchRequestId = requestId;
   recordSearchDiagnostic('search_normalized', { desired, radius });
-  if (!quiet) render();
-  return performNearbySearch({
+  return searchCoordinator.run(`${key}:${requestId}`, () => performNearbySearch({
     coordinates,
     quiet,
     key,
+    requestId,
     cache,
     cached,
     location,
     desired,
-    radius,
-    request
-  });
+    radius
+  }));
 }
 
-function selfSearchInput(form) {
+async function submitSearch(form) {
   const data = new FormData(form);
-  return {
-    mode: 'self',
-    category: data.get('need'),
-    otherNeed: data.get('otherNeed'),
-    situation: data.get('situation'),
-    location: data.get('location'),
-    unit: data.get('unit'),
-    radiusValue: data.get('radius'),
-    travelMode: data.get('travelMode')
-  };
-}
-
-function helperSearchInput() {
-  const categories = Array.isArray(state.helperIntake.serviceCategories)
-    ? state.helperIntake.serviceCategories
-    : [];
-  return {
-    mode: 'helper',
-    category: categories[0],
-    categories,
-    situation: state.helperIntake.situation,
-    location: state.helperIntake.location || state.location,
-    unit: state.unit,
-    radiusValue: state.radiusValue,
-    travelMode: state.travelMode,
-    context: `${state.helperIntake.identification || ''} ${state.helperIntake.accessibility || ''}`
-  };
-}
-
-function activeSearchInput(overrides = {}) {
-  return {
-    mode: state.mode,
-    category: state.category,
-    categories: state.searchCategories,
-    otherNeed: state.otherNeed,
-    situation: state.situation,
-    location: state.location,
-    unit: state.unit,
-    radiusValue: state.radiusValue,
-    travelMode: state.travelMode,
-    context: state.mode === 'helper'
-      ? `${state.helperIntake.identification || ''} ${state.helperIntake.accessibility || ''}`
-      : '',
-    ...overrides
-  };
-}
-
-function runLocalHelpSearch(input) {
-  const normalized = normalizeLocalSearchRequest(input, {
-    unit: state.unit,
-    radiusValue: state.radiusValue,
-    travelMode: state.travelMode,
-    gpsLabel: tr('useLocation')
-  });
-  if (!normalized.ok) {
-    state.errorKey = normalized.errorKey;
-    render({ focus: normalized.focus });
-    return false;
-  }
-  applyLocalSearchRequest(state, normalized.request, { parseSituation, sourceResources });
-  state.locationContext = locationContext(normalized.request.location);
-  applySituationFilters([
-    state.otherNeed,
-    state.situation,
-    normalized.request.context
-  ].filter(Boolean).join(' '));
+  const gpsCoordinates = state.locationSource === 'gps' ? state.coordinates : null;
+  state.category = String(data.get('need') || '');
+  state.otherNeed = String(data.get('otherNeed') || '').trim();
+  state.situation = '';
+  state.location = String(data.get('location') || '').trim();
+  state.unit = String(data.get('unit') || state.unit);
+  state.radiusValue = Number(data.get('radius')) || 5;
+  state.travelMode = 'walking';
   state.query = searchNeed();
-  setPageRoute('find');
-  if (normalized.request.mode === 'helper') persistHelper();
+  if (!gpsCoordinates) state.coordinates = null;
+  state.locationSuggestions = [];
+  if (!state.category || !state.location) {
+    state.errorKey = 'locationRequired';
+    render({ focus: !state.category ? '#needSelect' : '#locationInput' });
+    return;
+  }
+  if (state.category === 'other' && !state.otherNeed) {
+    state.errorKey = 'otherNeedRequired';
+    render({ focus: '#otherNeedInput' });
+    return;
+  }
+  applySituationFilters(`${state.otherNeed} ${state.situation}`);
+  state.searched = true;
+  state.page = 'find';
+  state.storedResults = sourceResources;
+  state.liveResults = [];
+  state.visibleResults = 20;
+  state.decisionPlan = null;
   persistShared();
   render();
-  void searchNearby();
-  return true;
+  void searchNearby({ coordinates: gpsCoordinates });
+}
+
+function generateDecisionPlan(form) {
+  const data = new FormData(form);
+  state.planConstraints = normalizePlanConstraints({
+    urgency: data.get('urgency'),
+    availableDays: data.get('availableDays'),
+    availableTimes: data.get('availableTimes'),
+    transportation: data.get('transportation'),
+    maxDistance: data.get('maxDistance'),
+    transportationBudget: data.get('transportationBudget'),
+    walkingLimit: data.get('walkingLimit'),
+    wheelchairAccessible: data.has('wheelchairAccessible'),
+    physicalLimitations: data.get('physicalLimitations'),
+    childcareNeeded: data.has('childcareNeeded'),
+    deadline: data.get('deadline')
+  });
+  const candidates = allResults().filter(resource => {
+    const schedule = resourceScheduleState(resource);
+    const hasAction = Boolean(resource.phone
+      || resource.registrationUrl
+      || resource.applicationLinks?.length
+      || resource.address);
+    const hasUsefulTime = !['hours_not_listed', 'unknown'].includes(schedule.code)
+      || Boolean(resource.onlineAlwaysAvailable);
+    return Number.isFinite(resource.distance)
+      && hasAction
+      && hasUsefulTime
+      && !/community service organization/i.test(resource.name);
+  });
+  state.decisionPlan = buildDecisionPlan(candidates, state.planConstraints, {
+    mode: 'self',
+    documentsFirst: true,
+    situationConstraints: state.situationConstraints
+  });
+  render({ focus: '#decision-plan-title' });
+}
+
+function submitNationwideQuiz(form) {
+  const questions = activeNationwideQuestions();
+  const question = questions[Math.min(state.nationwideQuiz.step, questions.length - 1)];
+  const data = new FormData(form);
+  const answer = question.type === 'multi'
+    ? data.getAll(question.id).map(String)
+    : String(data.get(question.id) || '');
+  if ((Array.isArray(answer) && !answer.length) || (!Array.isArray(answer) && !answer)) {
+    state.errorText = tr('quizAnswerRequired');
+    render({ focus: `#nationwideQuizForm` });
+    return;
+  }
+  state.errorText = '';
+  state.nationwideQuiz.answers[question.id] = answer;
+  const updatedQuestions = activeNationwideQuestions();
+  if (state.nationwideQuiz.step + 1 >= updatedQuestions.length) {
+    state.nationwideQuiz.completed = true;
+  } else {
+    state.nationwideQuiz.step += 1;
+  }
+  render({ focus: '#nationwide-quiz-title' });
 }
 
 function addToPlan(id) {
+  const resource = resourceById(id);
+  if (!resource) return;
   if (state.helperPlan.some(item => item.id === id)) {
     state.helperPlan = removePlanResource(state.helperPlan, id);
   } else {
-    const resource = resourceById(id);
-    if (!resource) return;
     state.helperPlan = addPlanResource(state.helperPlan, {
       ...resource,
       directions: directionsUrl(resource, 'walking')
@@ -2281,173 +2206,177 @@ async function processReport(form) {
   }
 }
 
-function chatCandidateResources(language) {
-  let candidates;
-  if (state.page === 'find' && state.searched) {
-    candidates = [...allResults().slice(0, 10), ...sourceResources];
-  } else if (state.page === 'nationwide' && state.nationwideQuiz.completed) {
-    const orderedIds = matchNationwidePrograms(
-      sourceResources.filter(resource => resource.scope !== 'location'),
-      state.nationwideQuiz.answers
-    ).map(match => String(match.resource.id));
-    const order = new Map(orderedIds.map((id, index) => [id, index]));
-    candidates = sourceResources
-      .filter(resource => order.has(String(resource.id)))
-      .sort((left, right) => order.get(String(left.id)) - order.get(String(right.id)));
-    candidates = [...candidates.slice(0, 10), ...sourceResources];
-  } else {
-    candidates = [
-      ...(state.chatContext.resourceIds || [])
-        .map(id => resourceById(String(id)))
-        .filter(Boolean),
-      ...state.liveResults,
-      ...state.savedResources,
-      ...sourceResources
-    ];
-  }
-  return mergeDuplicates(candidates)
-    .filter(resource => String(resource.id) !== '211')
-    .map(resource => normalizeResource(resource, language))
-    .filter(isDisplayableResource)
-    .slice(0, 20);
-}
-
-function chatErrorKey(code) {
-  return {
-    api_timeout: 'chatApiTimeout',
-    invalid_provider_response: 'chatInvalidResponse',
-    unsupported_language: 'chatUnsupportedLanguage',
-    rate_limited: 'chatRateLimited',
-    message_too_long: 'chatMessageTooLong',
-    request_too_large: 'chatMessageTooLong'
-  }[code] || 'chatApiUnavailable';
-}
-
 async function sendChat(form) {
-  if (state.chatLoading) return;
   const input = form.querySelector('#chatInput');
   const message = input.value.trim();
   if (!message) return;
-  const pageScrollY = window.scrollY;
   const responseStartedAt = performance.now();
-  const provisionalLanguage = detectMessageLanguage(message, state.lang);
-  const assistantResources = chatCandidateResources(provisionalLanguage);
-  state.chatMessages.push({ role: 'user', text: message, language: provisionalLanguage });
+  performance.clearMarks?.('bridgeai-response-start');
+  performance.clearMarks?.('bridgeai-response-ready');
+  performance.clearMeasures?.('bridgeai-stored-response');
+  performance.mark?.('bridgeai-response-start');
+  const messageLanguage = requestedLanguage(message)
+    || detectMessageLanguage(message, state.chatContext.language || state.lang);
+  state.chatMessages.push({ role: 'user', text: message, language: messageLanguage });
   state.chatLoading = true;
-  input.value = '';
-  syncChatDom({ pageScrollY });
-  try {
-    const answer = await requestBridgeAI({
-      message,
-      interfaceLanguage: state.lang,
-      mode: state.mode,
-      location: state.location,
-      category: state.category
-        || state.chatContext.category
-        || state.helperIntake.serviceCategories?.[0]
-        || '',
-      currentPage: state.page,
-      activeFilters: Object.entries(state.filters)
-        .filter(([, value]) => value === true || (typeof value === 'string' && value.trim()))
-        .map(([key]) => key),
-      candidateResourceIds: assistantResources.map(resource => String(resource.id)),
-      savedResourceIds: [...state.saved],
-      selectedResourceId: state.selectedResourceId
-        || state.chatContext.resourceIds?.[0]
-        || ''
-    });
-    const byId = new Map(assistantResources.map(resource => [String(resource.id), resource]));
-    if (answer.resourceIds.some(id => !byId.has(String(id)))) {
-      throw new ChatApiError('invalid_provider_response');
-    }
-    const recommendations = answer.resourceIds.map(id => byId.get(String(id)));
-    if (answer.location) {
-      state.location = answer.location;
-      state.locationContext = locationContext(answer.location);
-    }
-    if (answer.category) {
-      state.category = answer.category;
-      state.query = categoryLabel(answer.category);
-    }
-    if (answer.intent === 'save_resource' && recommendations[0]) {
-      const resource = recommendations[0];
-      state.saved.add(String(resource.id));
-      state.savedResources = [
-        ...state.savedResources.filter(item => String(item.id) !== String(resource.id)),
-        resource
-      ];
-    }
-    if (answer.intent === 'remove_saved_resource' && answer.resourceIds[0]) {
-      const id = String(answer.resourceIds[0]);
-      state.saved.delete(id);
-      state.savedResources = state.savedResources.filter(resource => String(resource.id) !== id);
-    }
-    state.chatContext = answer;
-    state.chatMessages.push({
-      role: 'assistant',
-      text: answer.response,
-      language: answer.language,
-      recommendations
-    });
+  const requested = requestedLanguage(message);
+  if (requested) {
+    state.lang = requested;
+    state.languageExplicit = true;
     persistShared();
-  } catch (error) {
-    const code = error instanceof ChatApiError ? error.code : 'api_unavailable';
-    state.chatMessages.push({
-      role: 'assistant',
-      text: tr(chatErrorKey(code), {}, provisionalLanguage),
-      language: provisionalLanguage,
-      recommendations: []
-    });
-  } finally {
-    state.chatLoading = false;
-    state.chatMetrics.answerComputeMs = Math.max(0, performance.now() - responseStartedAt);
-    state.chatMetrics.lastResponseMs = state.chatMetrics.answerComputeMs;
-    state.chatMetrics.strategy = 'api';
-    syncChatDom({ pageScrollY, focusInput: true });
   }
+  const previousLocation = state.location;
+  const messageLocation = locationFromMessage(message);
+  const messageCategory = assistantCategory(message);
+  if (messageLocation) {
+    state.location = messageLocation;
+    if (messageLocation.toLowerCase() !== previousLocation.toLowerCase()) state.liveResults = [];
+  }
+  if (messageCategory) {
+    state.category = messageCategory;
+    state.query = categoryLabel(messageCategory);
+  }
+  state.situation = message;
+  applySituationFilters(message);
+  render();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  const responseKey = [
+    messageLanguage,
+    message.toLowerCase(),
+    state.location.toLowerCase(),
+    state.category,
+    state.chatContext.category || '',
+    state.chatContext.intent || ''
+  ].join('|');
+  const availableAssistantResources = () => {
+    const liveResourceIds = new Set(state.liveResults.map(resource => String(resource.id)));
+    return mergeDuplicates([...state.liveResults, ...state.storedResults])
+      .filter(resource => String(resource.id) !== '211')
+      .filter(resource => resource.scope !== 'nationwide-online')
+      .filter(resource => resourceIsFresh(resource))
+      .filter(resource => filterResources([resource], state.filters).length > 0)
+      .filter(resource => {
+        if (liveResourceIds.has(String(resource.id))) return true;
+        const isLocationBound = Boolean(
+          resource.serviceAreas?.length
+          || resource.serviceAreaZipRanges?.length
+          || resource.serviceAreaZipPrefixes?.length
+        );
+        return isLocationBound && servesLocation(resource, state.location);
+      });
+  };
+  let assistantResources = availableAssistantResources();
+  // Chat answers only after the same live resource search used by Local Help.
+  // This prevents a fast but empty response when the user has not searched first.
+  if (state.location && state.category && !assistantResources.length) {
+    state.searched = true;
+    await searchNearby({ quiet: true });
+    assistantResources = availableAssistantResources();
+  }
+  const selectedForAssistant = currentResource();
+  const selectedIsLocal = selectedForAssistant
+    && assistantResources.some(resource => String(resource.id) === selectedForAssistant.id);
+  const task = storedFirstResponse({
+    answer: () => {
+      if (responseCache.has(responseKey)) return responseCache.get(responseKey);
+      const answer = answerGroundedAssistant({
+        message,
+        selectedLanguage: messageLanguage,
+        languageExplicit: state.languageExplicit,
+        currentLocation: state.location,
+        resources: assistantResources,
+        context: state.chatContext,
+        selectedResource: selectedIsLocal ? selectedForAssistant : null,
+        translate
+      });
+      return responseCache.set(responseKey, answer);
+    },
+    enrich: async () => {
+      if (!state.location || !state.category || assistantResources.length) return [];
+      state.searched = true;
+      return searchNearby({ quiet: true });
+    }
+  });
+  const answer = task.response;
+  state.chatMetrics.answerComputeMs = task.responseMs;
+  state.chatMetrics.lastResponseMs = Math.max(0, performance.now() - responseStartedAt);
+  performance.mark?.('bridgeai-response-ready');
+  performance.measure?.('bridgeai-stored-response', 'bridgeai-response-start', 'bridgeai-response-ready');
+  state.chatContext = answer.context;
+  state.chatMessages.push({
+    role: 'assistant',
+    text: answer.text,
+    language: answer.language,
+    recommendations: answer.recommendations
+  });
+  state.chatLoading = false;
+  persistShared();
+  render({ focus: '#chatInput' });
+  void task.enrichment;
 }
 
-app.addEventListener('keydown', event => {
-  if (!event.target.matches('#chatInput')
-    || event.key !== 'Enter'
-    || event.shiftKey
-    || event.isComposing) return;
-  event.preventDefault();
-  if (!state.chatLoading) event.target.form?.requestSubmit();
-});
+function registerPartner(form) {
+  const data = new FormData(form);
+  const services = data.getAll('services').map(String);
+  const languages = data.getAll('languages').map(String);
+  if (!services.length) {
+    state.errorText = tr('partnerChooseRequired');
+    render({ focus: '#partnerRegisterForm' });
+    return;
+  }
+  if (!languages.length) {
+    state.errorText = tr('partnerLanguageRequired');
+    render({ focus: '#partnerRegisterForm' });
+    return;
+  }
+  state.partnerProfile = {
+    name: String(data.get('name') || '').trim(),
+    organization: String(data.get('organization') || '').trim(),
+    zip: String(data.get('zip') || '').trim(),
+    services,
+    availability: String(data.get('availability') || 'flexible'),
+    languages,
+    joinedAt: new Date().toISOString()
+  };
+  state.errorText = '';
+  persistPartner();
+  render({ focus: '#main' });
+}
+
+function addPartnerActivity(form) {
+  const data = new FormData(form);
+  state.partnerActivities.push({
+    id: `activity-${Date.now()}`,
+    date: String(data.get('date') || ''),
+    service: String(data.get('service') || ''),
+    hours: Number(data.get('hours') || 0),
+    people: Number(data.get('people') || 0),
+    note: String(data.get('note') || '').trim()
+  });
+  persistPartner();
+  render({ focus: '#main' });
+}
+
+function sendPartnerMessage(form) {
+  const id = form.dataset.requestId;
+  const message = String(new FormData(form).get('message') || '').trim();
+  state.partnerRequests = state.partnerRequests.map(item => item.id === id
+    ? { ...item, messages: [...(item.messages || []), message] }
+    : item);
+  persistPartner();
+  render({ focus: '#main' });
+}
 
 app.addEventListener('submit', event => {
   event.preventDefault();
-  if (event.target.matches('#searchForm')) runLocalHelpSearch(selfSearchInput(event.target));
-  if (event.target.matches('#nationwideQuizNeeds')) {
-    const needs = new FormData(event.target).getAll('needs').map(String);
-    if (!needs.length) {
-      state.errorText = tr('quizNeedRequired');
-      render({ focus: '#quiz-title' });
-      return;
-    }
-    state.errorText = '';
-    state.nationwideQuiz.answers = { needs };
-    state.nationwideQuiz.started = true;
-    state.nationwideQuiz.step = 0;
-    state.nationwideQuiz.completed = conditionalEligibilityQuestions(
-      sourceResources.filter(resource => resource.scope !== 'location'),
-      state.nationwideQuiz.answers
-    ).length === 0;
-    render({ focus: '#quiz-title' });
-  }
-  if (event.target.matches('#nationwideQuizQuestion')) {
-    const questionId = event.target.dataset.questionId;
-    state.nationwideQuiz.answers[questionId] = String(new FormData(event.target).get('answer') || 'not-sure');
-    const nationalResources = sourceResources.filter(resource => resource.scope !== 'location');
-    state.nationwideQuiz.answers = pruneConditionalAnswers(nationalResources, state.nationwideQuiz.answers);
-    const questions = conditionalEligibilityQuestions(nationalResources, state.nationwideQuiz.answers).slice(0, 8);
-    state.nationwideQuiz.step += 1;
-    state.nationwideQuiz.completed = state.nationwideQuiz.step >= questions.length;
-    render({ focus: '#quiz-title' });
-  }
+  if (event.target.matches('#searchForm')) submitSearch(event.target);
+  if (event.target.matches('#actionPlanForm')) generateDecisionPlan(event.target);
+  if (event.target.matches('#nationwideQuizForm')) submitNationwideQuiz(event.target);
   if (event.target.matches('#chatForm')) sendChat(event.target);
   if (event.target.matches('#reportForm')) processReport(event.target);
+  if (event.target.matches('#partnerRegisterForm')) registerPartner(event.target);
+  if (event.target.matches('#partnerActivityForm')) addPartnerActivity(event.target);
+  if (event.target.matches('.partner-message-form')) sendPartnerMessage(event.target);
 });
 
 app.addEventListener('click', async event => {
@@ -2456,10 +2385,40 @@ app.addEventListener('click', async event => {
   if (target.matches('[data-mode]')) {
     switchMode(state, target.dataset.mode);
     state.modePromptOpen = false;
-    state.searched = false;
-    state.loading = false;
-    state.errorKey = '';
-    state.errorText = '';
+    state.page = 'home';
+    render({ focus: '#main' });
+  }
+  if (target.matches('[data-partner-edit]')) {
+    state.partnerProfile = {};
+    persistPartner();
+    render({ focus: '#main' });
+  }
+  if (target.matches('[data-partner-delete]')) {
+    state.partnerActivities = state.partnerActivities.filter(item => item.id !== target.dataset.partnerDelete);
+    persistPartner();
+    render({ focus: '#main' });
+  }
+  if (target.matches('[data-partner-accept]')) {
+    const request = COMMUNITY_REQUESTS.find(item => item.id === target.dataset.partnerAccept);
+    if (request) state.partnerRequests.push({ ...request, status: 'active', acceptedAt: new Date().toISOString(), messages: [] });
+    persistPartner();
+    render({ focus: '#main' });
+  }
+  if (target.matches('[data-partner-complete]')) {
+    const id = target.dataset.partnerComplete;
+    state.partnerRequests = state.partnerRequests.map(item => item.id === id
+      ? { ...item, status: 'completed', completedAt: new Date().toISOString() }
+      : item);
+    const completed = state.partnerRequests.find(item => item.id === id);
+    if (completed) state.partnerActivities.push({
+      id: `activity-${Date.now()}`,
+      date: new Date().toISOString().slice(0, 10),
+      service: completed.service,
+      hours: 1,
+      people: 1,
+      note: completed.title
+    });
+    persistPartner();
     render({ focus: '#main' });
   }
   if (target.matches('[data-switch-mode]')) {
@@ -2471,7 +2430,7 @@ app.addEventListener('click', async event => {
     render({ focus: '[data-switch-mode]' });
   }
   if (target.matches('[data-page]')) {
-    setPageRoute(target.dataset.page);
+    state.page = target.dataset.page;
     state.errorKey = '';
     state.errorText = '';
     render({ focus: '#main' });
@@ -2490,22 +2449,36 @@ app.addEventListener('click', async event => {
     }
     target.disabled = true;
     navigator.geolocation.getCurrentPosition(
-      position => {
-        runLocalHelpSearch(activeSearchInput({
-          location: tr('useLocation'),
-          coordinates: { lat: position.coords.latitude, lng: position.coords.longitude }
-        }));
+      async position => {
+        // Keep the precise fix only in memory for this session. It is never persisted.
+        const preciseCoordinates = {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude
+        };
+        state.location = tr('currentArea');
+        state.locationSource = 'gps';
+        state.coordinates = preciseCoordinates;
+        state.locationAccuracy = Number.isFinite(position.coords.accuracy)
+          ? Math.round(position.coords.accuracy)
+          : null;
+        state.searched = Boolean(state.category);
+        state.page = 'find';
+        state.storedResults = sourceResources;
+        state.liveResults = [];
+        state.errorKey = '';
+        state.noticeKey = 'locationReady';
+        if (state.searched) void searchNearby({ coordinates: preciseCoordinates });
+        else render({ focus: '#needSelect' });
       },
       error => {
         state.errorKey = error.code === 3 ? 'locationTimeout' : 'locationDenied';
         render({ focus: '#locationInput' });
       },
-      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
     );
   }
   if (target.matches('[data-location-suggestion]')) {
     state.location = target.dataset.locationSuggestion;
-    state.locationContext = locationContext(state.location);
     if (target.dataset.locationTarget === 'helper') {
       state.helperIntake.location = state.location;
       persistHelper();
@@ -2513,6 +2486,8 @@ app.addEventListener('click', async event => {
     state.locationSuggestions = [];
     state.errorKey = '';
     state.coordinates = { lat: Number(target.dataset.lat), lng: Number(target.dataset.lng) };
+    state.locationSource = 'manual';
+    state.locationAccuracy = null;
     state.situationConstraints = parseSituation(`${state.otherNeed} ${state.situation}`, {
       location: state.location,
       coordinates: state.coordinates
@@ -2520,30 +2495,8 @@ app.addEventListener('click', async event => {
     persistShared();
     render();
     if (target.dataset.locationTarget !== 'helper' && state.searched && state.category) {
-      runLocalHelpSearch(activeSearchInput({
-        location: state.location,
-        coordinates: state.coordinates
-      }));
+      void searchNearby({ coordinates: state.coordinates });
     }
-  }
-  if (target.matches('[data-quiz-back]')) {
-    state.nationwideQuiz.step = Math.max(0, state.nationwideQuiz.step - 1);
-    render({ focus: '#quiz-title' });
-  }
-  if (target.matches('[data-quiz-skip]')) {
-    const form = target.closest('#nationwideQuizQuestion');
-    const questionId = form?.dataset.questionId;
-    if (questionId) state.nationwideQuiz.answers[questionId] = 'not-sure';
-    const nationalResources = sourceResources.filter(resource => resource.scope !== 'location');
-    state.nationwideQuiz.answers = pruneConditionalAnswers(nationalResources, state.nationwideQuiz.answers);
-    const questions = conditionalEligibilityQuestions(nationalResources, state.nationwideQuiz.answers).slice(0, 8);
-    state.nationwideQuiz.step += 1;
-    state.nationwideQuiz.completed = state.nationwideQuiz.step >= questions.length;
-    render({ focus: '#quiz-title' });
-  }
-  if (target.matches('[data-quiz-restart], [data-quiz-clear]')) {
-    state.nationwideQuiz = { answers: { needs: [] }, started: false, step: 0, completed: false };
-    render({ focus: '#quiz-title' });
   }
   if (target.matches('[data-load-more]')) {
     state.visibleResults += 20;
@@ -2551,29 +2504,9 @@ app.addEventListener('click', async event => {
   }
   if (target.matches('[data-save]')) {
     const id = target.dataset.save;
-    if (state.saved.has(id)) {
-      state.saved.delete(id);
-      state.savedResources = state.savedResources.filter(resource => String(resource.id) !== String(id));
-    } else {
-      state.saved.add(id);
-      const snapshot = resourceById(id);
-      if (snapshot) {
-        state.savedResources = [
-          ...state.savedResources.filter(resource => String(resource.id) !== String(id)),
-          snapshot
-        ];
-      }
-    }
+    state.saved.has(id) ? state.saved.delete(id) : state.saved.add(id);
     persistShared();
     render();
-  }
-  if (target.matches('[data-clear-saved]')) {
-    if (window.confirm(tr('confirmClearSaved'))) {
-      state.saved.clear();
-      state.savedResources = [];
-      persistShared();
-      render({ focus: '#main' });
-    }
   }
   if (target.matches('[data-eligibility]')) {
     state.eligibility.resourceId = target.dataset.eligibility;
@@ -2581,13 +2514,13 @@ app.addEventListener('click', async event => {
     state.eligibility.answers = {};
     state.eligibility.step = 0;
     state.eligibility.started = false;
-    setPageRoute('eligibility');
+    state.page = 'eligibility';
     render({ focus: '#main' });
   }
   if (target.matches('[data-registration]')) {
     state.selectedResourceId = target.dataset.registration;
     state.registrationStep = 0;
-    setPageRoute('registration');
+    state.page = 'registration';
     render({ focus: '#main' });
   }
   if (target.matches('[data-requirements]')) {
@@ -2617,12 +2550,42 @@ app.addEventListener('click', async event => {
     state.compareIds.clear();
     render();
   }
-  if (target.matches('[data-helper-search]')) {
-    runLocalHelpSearch(helperSearchInput());
+  if (target.matches('[data-quiz-back]')) {
+    state.nationwideQuiz.step = Math.max(0, state.nationwideQuiz.step - 1);
+    state.nationwideQuiz.completed = false;
+    state.errorText = '';
+    render({ focus: '#nationwide-quiz-title' });
   }
-  if (target.matches('[data-helper-edit]')) {
-    state.searched = false;
-    render({ focus: '#helperLocationInput' });
+  if (target.matches('[data-quiz-reset]')) {
+    state.nationwideQuiz = { answers: {}, step: 0, completed: false };
+    state.errorText = '';
+    render({ focus: '#nationwide-quiz-title' });
+  }
+  if (target.matches('[data-helper-search]')) {
+    const selectedCategories = Array.isArray(state.helperIntake.serviceCategories)
+      ? state.helperIntake.serviceCategories
+      : [];
+    state.otherNeed = '';
+    state.situation = state.helperIntake.situation || '';
+    state.category = selectedCategories[0] || '';
+    state.location = state.helperIntake.location || state.location;
+    if (!state.category || !state.location) {
+      state.errorKey = 'locationRequired';
+      render();
+      return;
+    }
+    applySituationFilters(`${state.situation} ${state.helperIntake.identification || ''} ${state.helperIntake.accessibility || ''}`);
+    state.query = searchNeed();
+    state.searched = true;
+    state.page = 'find';
+    state.storedResults = sourceResources;
+    state.liveResults = [];
+    state.visibleResults = 20;
+    state.decisionPlan = null;
+    persistHelper();
+    persistShared();
+    render();
+    void searchNearby();
   }
   if (target.matches('[data-clear-intake]')) {
     state.helperIntake = {};
@@ -2635,7 +2598,9 @@ app.addEventListener('click', async event => {
     render();
   }
   if (target.matches('[data-clear-plan]')) {
-    state.helperPlan = [];
+    const cleared = emptyPlan();
+    state.helperPlan = cleared.plan;
+    state.helperIntake = cleared.intake;
     persistHelper();
     render();
   }
@@ -2651,7 +2616,7 @@ app.addEventListener('click', async event => {
   if (target.matches('[data-share-plan]')) {
     const text = planText();
     try {
-      if (navigator.share) await navigator.share({ title: tr('sharePlanTitle'), text });
+      if (navigator.share) await navigator.share({ title: 'BridgeAid resource plan', text });
       else await navigator.clipboard.writeText(text);
       state.noticeKey = 'copied';
     } catch (error) {
@@ -2660,60 +2625,18 @@ app.addEventListener('click', async event => {
     render();
   }
   if (target.matches('[data-print-plan]')) window.print();
-  if (target.matches('[data-toggle-filters]')) {
-    const kind = target.dataset.toggleFilters;
-    if (kind === 'online') {
-      state.onlineFiltersOpen = !state.onlineFiltersOpen;
-      state.onlineFilterDraft = { ...state.onlineFilters };
-    } else {
-      state.filtersOpen = !state.filtersOpen;
-      state.filterDraft = { ...state.filters };
-    }
-    render({
-      focus: (kind === 'online' ? state.onlineFiltersOpen : state.filtersOpen)
-        ? `#${kind === 'online' ? 'nationwide' : 'local'}-filter-panel input, #${kind === 'online' ? 'nationwide' : 'local'}-filter-panel select`
-        : `[data-toggle-filters="${kind}"]`
-    });
-  }
-  if (target.matches('[data-apply-filters]')) {
-    const kind = target.dataset.applyFilters;
-    if (kind === 'online') {
-      state.onlineFilters = { ...(state.onlineFilterDraft || state.onlineFilters) };
-      state.onlineFiltersOpen = false;
-    } else {
-      const draft = state.filterDraft || state.filters;
-      if (String(draft.language || '').length > 40) {
-        state.errorText = tr('filterError');
-        render({ focus: '[data-filter-draft-text="language"]' });
-        return;
-      }
-      state.filters = { ...draft };
-      state.filtersOpen = false;
-    }
-    state.errorText = '';
-    render({ focus: `[data-toggle-filters="${kind}"]` });
-  }
   if (target.matches('[data-clear-filters]')) {
-    const kind = target.dataset.clearFilters;
-    if (kind === 'online') {
-      state.onlineFilters = { category: 'all', eligibility: 'all', applicationMethod: 'all' };
-      state.onlineFilterDraft = { ...state.onlineFilters };
-    } else {
-      state.filters = emptyLocalFilters();
-      state.filterDraft = { ...state.filters };
-    }
-    state.errorText = '';
-    render({
-      focus: kind === 'online'
-        ? '#nationwide-filter-panel select'
-        : '#local-filter-panel input'
-    });
-  }
-  if (target.matches('[data-close-filters]')) {
-    const kind = target.dataset.closeFilters;
-    if (kind === 'online') state.onlineFiltersOpen = false;
-    else state.filtersOpen = false;
-    render({ focus: `[data-toggle-filters="${kind}"]` });
+    state.filters = {
+      openNow: false,
+      availableToday: false,
+      walkIn: false,
+      noId: false,
+      noRegistration: false,
+      accessible: false,
+      language: '',
+      verifiedEligibility: false
+    };
+    render();
   }
   if (target.matches('[data-retry-search]')) {
     state.errorKey = '';
@@ -2721,11 +2644,11 @@ app.addEventListener('click', async event => {
   }
   if (target.matches('[data-retry-saved]')) {
     if (!state.location || !state.category) {
-      setPageRoute('home');
+      state.page = 'home';
       state.errorKey = 'locationRequired';
       render({ focus: '#locationInput' });
     } else {
-      setPageRoute('find');
+      state.page = 'find';
       state.searched = true;
       state.errorKey = '';
       render();
@@ -2773,7 +2696,6 @@ app.addEventListener('click', async event => {
   }
   if (target.matches('[data-clear-location]')) {
     state.location = '';
-    state.locationContext = locationContext('');
     state.coordinates = null;
     state.activeSearchKey = '';
     state.storedResults = sourceResources;
@@ -2790,8 +2712,6 @@ app.addEventListener('click', async event => {
     state.coordinates = null;
     state.helperIntake = {};
     state.helperPlan = [];
-    state.saved.clear();
-    state.savedResources = [];
     state.liveResults = [];
     state.activeSearchKey = '';
     state.searched = false;
@@ -2834,17 +2754,17 @@ app.addEventListener('change', event => {
     persistHelper();
     render();
   }
-  if (target.matches('[data-filter-draft]')) {
-    state.filterDraft = state.filterDraft || { ...state.filters };
-    state.filterDraft[target.dataset.filterDraft] = target.checked;
+  if (target.matches('[data-filter]')) {
+    state.filters[target.dataset.filter] = target.checked;
+    render();
   }
-  if (target.matches('[data-filter-draft-text]')) {
-    state.filterDraft = state.filterDraft || { ...state.filters };
-    state.filterDraft[target.dataset.filterDraftText] = target.value.slice(0, 40);
+  if (target.matches('[data-filter-text]')) {
+    state.filters[target.dataset.filterText] = target.value;
+    render();
   }
-  if (target.matches('[data-online-filter-draft]')) {
-    state.onlineFilterDraft = state.onlineFilterDraft || { ...state.onlineFilters };
-    state.onlineFilterDraft[target.dataset.onlineFilterDraft] = target.value;
+  if (target.matches('[data-online-filter]')) {
+    state.onlineFilters[target.dataset.onlineFilter] = target.value;
+    render();
   }
   if (target.matches('#sortBy')) {
     state.sortBy = target.value;
@@ -2903,6 +2823,7 @@ app.addEventListener('input', event => {
       persistHelper();
     } else {
       state.location = target.value;
+      state.locationSource = 'manual';
     }
     state.coordinates = null;
     state.locationSuggestions = [];
@@ -2934,12 +2855,12 @@ app.addEventListener('input', event => {
     return;
   }
   applySituationFilters(`${state.otherNeed} ${state.situation}`);
-  if (target.matches('[data-filter-draft-text]')) {
+  if (target.matches('[data-filter-text]')) {
     clearTimeout(filterInputTimer);
     filterInputTimer = setTimeout(() => {
-      state.filterDraft = state.filterDraft || { ...state.filters };
-      state.filterDraft[target.dataset.filterDraftText] = target.value.slice(0, 40);
-    }, 100);
+      state.filters[target.dataset.filterText] = target.value;
+      render();
+    }, 150);
   }
 });
 
@@ -2951,18 +2872,9 @@ window.addEventListener('offline', () => {
   state.offline = true;
   render();
 });
-window.addEventListener('hashchange', () => {
-  const page = pageFromHash(window.location.hash);
-  if (page === state.page) return;
-  state.page = page;
-  state.errorKey = '';
-  state.errorText = '';
-  render({ focus: '#main' });
-});
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
 }
 
-if (!window.location.hash) setPageRoute('home', { replace: true });
 render();
