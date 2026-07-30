@@ -4,7 +4,7 @@ import {
   resources as sourceResources,
   nationwideResources
 } from '../data/resources.js?v=12';
-import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=21';
+import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=22';
 import {
   safeStorageGet,
   safeStorageSet,
@@ -193,6 +193,7 @@ const state = {
   helperIntake: safeObject(STORAGE.helperIntake),
   helperPlan: safeArray(STORAGE.helperPlan),
   partnerProfile: safeObject(STORAGE.partnerProfile),
+  partnerEditing: false,
   partnerActivities: safeArray(STORAGE.partnerActivities),
   partnerRequests: safeArray(STORAGE.partnerRequests),
   planConstraints: normalizePlanConstraints(),
@@ -759,26 +760,37 @@ function partnerRequestCard(request, status = 'matched') {
 }
 
 function partnerPage() {
-  if (!state.partnerProfile.name) {
+  if (!state.partnerProfile.name || state.partnerEditing) {
+    const editing = Boolean(state.partnerProfile.name);
+    const selectedServices = new Set(state.partnerProfile.services || []);
+    const selectedLanguages = new Set(state.partnerProfile.languages || []);
     return `<main id="main" class="wrap section page partner-page">
       <span class="eyebrow">${tr('partnerEyebrow')}</span>
-      <h1>${tr('partnerRegisterTitle')}</h1>
-      <p class="lead">${tr('partnerRegisterIntro')}</p>
+      <h1>${editing ? tr('partnerEditTitle') : tr('partnerRegisterTitle')}</h1>
+      <p class="lead">${editing ? tr('partnerEditIntro') : tr('partnerRegisterIntro')}</p>
       ${statusMessages()}
       <form id="partnerRegisterForm" class="partner-form">
-        <label><span>${tr('partnerName')}</span><input name="name" required></label>
-        <label><span>${tr('partnerOrganization')}</span><input name="organization"></label>
-        <label><span>${tr('partnerZip')}</span><input name="zip" inputmode="numeric" required></label>
+        <label><span>${tr('partnerName')}</span><input name="name" value="${attr(state.partnerProfile.name || '')}" required></label>
+        <label><span>${tr('partnerOrganization')}</span><input name="organization" value="${attr(state.partnerProfile.organization || '')}"></label>
+        <label><span>${tr('partnerZip')}</span><input name="zip" value="${attr(state.partnerProfile.zip || '')}" inputmode="numeric" required></label>
         <label><span>${tr('partnerAvailability')}</span><select name="availability" required>
-          <option value="weekday">${tr('partnerWeekday')}</option><option value="evening">${tr('partnerEvening')}</option><option value="weekend">${tr('partnerWeekend')}</option><option value="flexible">${tr('partnerFlexible')}</option>
+          ${[
+            ['weekday', 'partnerWeekday'],
+            ['evening', 'partnerEvening'],
+            ['weekend', 'partnerWeekend'],
+            ['flexible', 'partnerFlexible']
+          ].map(([value, key]) => `<option value="${value}" ${state.partnerProfile.availability === value ? 'selected' : ''}>${tr(key)}</option>`).join('')}
         </select></label>
         <fieldset><legend>${tr('partnerLanguages')}</legend>
-          ${['English', 'Chinese', 'Spanish'].map(language => `<label class="filter-check"><input type="checkbox" name="languages" value="${language}"><span>${language}</span></label>`).join('')}
+          ${['English', 'Chinese', 'Spanish'].map(language => `<label class="filter-check"><input type="checkbox" name="languages" value="${language}" ${selectedLanguages.has(language) ? 'checked' : ''}><span>${language}</span></label>`).join('')}
         </fieldset>
         <fieldset><legend>${tr('partnerChooseHelp')}</legend>
-          ${PARTNER_SERVICES.map(([value, key]) => `<label class="filter-check"><input type="checkbox" name="services" value="${value}"><span>${tr(key)}</span></label>`).join('')}
+          ${PARTNER_SERVICES.map(([value, key]) => `<label class="filter-check"><input type="checkbox" name="services" value="${value}" ${selectedServices.has(value) ? 'checked' : ''}><span>${tr(key)}</span></label>`).join('')}
         </fieldset>
-        <button class="primary" type="submit">${tr('partnerRegister')}</button>
+        <div class="partner-form-actions">
+          <button class="primary" type="submit">${editing ? tr('partnerSaveChanges') : tr('partnerRegister')}</button>
+          ${editing ? `<button class="ghost" type="button" data-partner-cancel-edit>${tr('partnerBackDashboard')}</button>` : ''}
+        </div>
       </form>
     </main>`;
   }
@@ -2488,8 +2500,9 @@ function registerPartner(form) {
     services,
     availability: String(data.get('availability') || 'flexible'),
     languages,
-    joinedAt: new Date().toISOString()
+    joinedAt: state.partnerProfile.joinedAt || new Date().toISOString()
   };
+  state.partnerEditing = false;
   state.errorText = '';
   persistPartner();
   render({ focus: '#main' });
@@ -2541,8 +2554,13 @@ app.addEventListener('click', async event => {
     render({ focus: '#main' });
   }
   if (target.matches('[data-partner-edit]')) {
-    state.partnerProfile = {};
-    persistPartner();
+    state.partnerEditing = true;
+    render({ focus: '#partnerRegisterForm' });
+  }
+  if (target.matches('[data-partner-cancel-edit]')) {
+    state.partnerEditing = false;
+    state.errorText = '';
+    state.page = 'home';
     render({ focus: '#main' });
   }
   if (target.matches('[data-partner-delete]')) {
