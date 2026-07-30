@@ -111,17 +111,16 @@ summary:focus-visible {
     height: 40px;
     border-radius: 12px;
     background: #e3f3ed;
-    color: var(--blue)
+    color: var(--blue);
+    overflow: hidden
 }
 
-.logo svg {
-    width: 30px;
-    height: 30px;
-    fill: currentColor
-}
-
-.logo .logo-cross {
-    fill: #fff
+.logo img {
+    display: block;
+    width: 36px;
+    height: 36px;
+    object-fit: contain;
+    image-rendering: auto
 }
 
 .nav-links {
@@ -1514,6 +1513,83 @@ textarea:focus-visible {
     padding: 16px
 }
 
+.partner-feature-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 0 0 28px
+}
+
+.partner-page-list {
+    max-width: 900px
+}
+
+.partner-completed-section {
+    margin-top: 34px
+}
+
+.partner-feature-card {
+    display: grid;
+    align-content: start;
+    gap: 10px;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: #fff;
+    padding: 20px;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease
+}
+
+.partner-feature-card:hover {
+    transform: translateY(-3px);
+    border-color: #9ecabc;
+    box-shadow: 0 10px 24px rgba(18, 59, 104, .09)
+}
+
+.partner-feature-card > span {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    background: #e8f4ef;
+    color: var(--teal)
+}
+
+.partner-feature-card svg {
+    width: 27px;
+    height: 27px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.1;
+    stroke-linecap: round;
+    stroke-linejoin: round
+}
+
+.partner-feature-card h2 {
+    margin: 5px 0 0;
+    font-size: 1.08rem
+}
+
+.partner-feature-card p {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.45
+}
+
+.partner-feature-card small {
+    margin-top: 5px;
+    color: var(--teal);
+    font-weight: 850
+}
+
+.partner-scroll-target {
+    scroll-margin-top: 96px
+}
+
 .impact-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1637,9 +1713,16 @@ textarea:focus-visible {
     .partner-form,
     .partner-log,
     .impact-grid,
+    .partner-feature-grid,
     .request-dashboard,
     .request-list.completed {
         grid-template-columns: 1fr
+    }
+}
+
+@media(min-width:761px) and (max-width:1100px) {
+    .partner-feature-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr))
     }
 }
 

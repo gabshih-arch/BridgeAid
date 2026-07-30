@@ -4,7 +4,7 @@ import {
   resources as sourceResources,
   nationwideResources
 } from '../data/resources.js?v=12';
-import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=20';
+import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=21';
 import {
   safeStorageGet,
   safeStorageSet,
@@ -496,7 +496,10 @@ function modeSelector() {
 function header() {
   const navButton = (page, label) => `<button data-page="${page}" class="${state.page === page ? 'active' : ''}" ${state.page === page ? 'aria-current="page"' : ''}>${label}</button>`;
   const navigation = state.mode === 'helper'
-    ? navButton('home', tr('partnerDashboard'))
+    ? `${navButton('home', tr('partnerDashboard'))}
+        ${navButton('partner-nearby', tr('partnerNearbyMatches'))}
+        ${navButton('partner-active', tr('partnerActiveRequests'))}
+        ${navButton('partner-log', tr('partnerLogTitle'))}`
     : `${navButton('home', tr('navHome'))}
         ${navButton('find', tr('navFind'))}
         ${navButton('decision', tr('navDecision'))}
@@ -505,7 +508,7 @@ function header() {
   return `<header class="topbar">
     <nav class="wrap nav" aria-label="${attr(tr('mainNavigation'))}">
       <button class="brand" data-page="home" aria-label="${attr(tr('navHome'))}">
-        <span class="logo" aria-hidden="true"><svg viewBox="0 0 40 40" focusable="false"><path d="M20 33S7 25.5 7 15.5C7 10.7 10.2 8 14.1 8c2.5 0 4.7 1.3 5.9 3.4C21.2 9.3 23.4 8 25.9 8 29.8 8 33 10.7 33 15.5 33 25.5 20 33 20 33Z"/><path class="logo-cross" d="M17.8 14h4.4v4h4v4.4h-4v4h-4.4v-4h-4v-4.4h4Z"/></svg></span>
+        <span class="logo" aria-hidden="true"><img src="assets/bridgeaid-icon-4k.png" alt="" width="40" height="40"></span>
         <span>BridgeAid</span>
       </button>
       <button class="mobile-menu" data-menu aria-label="${attr(tr('openMenu'))}" aria-expanded="false">☰</button>
@@ -781,30 +784,64 @@ function partnerPage() {
   }
   const totalHours = state.partnerActivities.reduce((sum, item) => sum + Number(item.hours || 0), 0);
   const totalPeople = state.partnerActivities.reduce((sum, item) => sum + Number(item.people || 0), 0);
-  const activeRequests = state.partnerRequests.filter(item => item.status === 'active');
   const completedRequests = state.partnerRequests.filter(item => item.status === 'completed');
-  const matches = partnerMatches();
   return `<main id="main" class="wrap section page partner-page">
     <div class="partner-heading">
       <div><span class="eyebrow">${tr('partnerDashboard')}</span><h1>${tr('partnerWelcome', { name: state.partnerProfile.name })}</h1>
         <p>${(state.partnerProfile.services || []).map(partnerServiceLabel).join(' · ')}</p></div>
       <button class="ghost" data-partner-edit>${tr('partnerEdit')}</button>
     </div>
+    <section class="partner-feature-grid" aria-label="${attr(tr('partnerTools'))}">
+      <button class="partner-feature-card" data-page="partner-nearby">
+        <span aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="11" cy="11" r="4"/><circle cx="23" cy="13" r="3"/><path d="M4 26c1-6 4-9 8-9s7 3 8 9M20 20c4 0 7 2 8 6"/></svg></span>
+        <h2>${tr('partnerFindRequests')}</h2><p>${tr('partnerFindRequestsText')}</p><small>${tr('partnerOpenTool')} →</small>
+      </button>
+      <button class="partner-feature-card" data-page="partner-active">
+        <span aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M5 6h22v16H14l-7 5v-5H5Z"/><path d="m11 14 3 3 7-7"/></svg></span>
+        <h2>${tr('partnerManageRequests')}</h2><p>${tr('partnerManageRequestsText')}</p><small>${tr('partnerOpenTool')} →</small>
+      </button>
+      <button class="partner-feature-card" data-page="partner-log">
+        <span aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="11"/><path d="M16 9v8l5 3M23 4l4 4"/></svg></span>
+        <h2>${tr('partnerLogHours')}</h2><p>${tr('partnerLogHoursText')}</p><small>${tr('partnerOpenTool')} →</small>
+      </button>
+    </section>
     <section class="impact-grid" aria-label="${attr(tr('partnerImpact'))}">
       <article><strong>${totalHours.toFixed(1)}</strong><span>${tr('partnerHours')}</span></article>
       <article><strong>${totalPeople}</strong><span>${tr('partnerPeople')}</span></article>
       <article><strong>${completedRequests.length}</strong><span>${tr('partnerCompletedServices')}</span></article>
     </section>
-    <section class="request-dashboard">
-      <div><h2>${tr('partnerActiveRequests')}</h2>
-        <div class="request-list">${activeRequests.length ? activeRequests.map(item => partnerRequestCard(item, 'active')).join('') : `<p class="empty-state">${tr('partnerNoActive')}</p>`}</div>
-      </div>
-      <div><h2>${tr('partnerNearbyMatches')}</h2>
-        <div class="request-list">${matches.length ? matches.map(item => partnerRequestCard(item, 'matched')).join('') : `<p class="empty-state">${tr('partnerNoMatches')}</p>`}</div>
-      </div>
-    </section>
+  </main>`;
+}
+
+function partnerNearbyPage() {
+  if (!state.partnerProfile.name) return partnerPage();
+  const matches = partnerMatches();
+  return `<main id="main" class="wrap section page partner-page">
+    <span class="eyebrow">${tr('partnerDashboard')}</span>
+    <h1>${tr('partnerNearbyMatches')}</h1>
+    <div class="request-list partner-page-list">${matches.length ? matches.map(item => partnerRequestCard(item, 'matched')).join('') : `<p class="empty-state">${tr('partnerNoMatches')}</p>`}</div>
+  </main>`;
+}
+
+function partnerActivePage() {
+  if (!state.partnerProfile.name) return partnerPage();
+  const activeRequests = state.partnerRequests.filter(item => item.status === 'active');
+  const completedRequests = state.partnerRequests.filter(item => item.status === 'completed');
+  return `<main id="main" class="wrap section page partner-page">
+    <span class="eyebrow">${tr('partnerDashboard')}</span>
+    <h1>${tr('partnerActiveRequests')}</h1>
+    <div class="request-list partner-page-list">${activeRequests.length ? activeRequests.map(item => partnerRequestCard(item, 'active')).join('') : `<p class="empty-state">${tr('partnerNoActive')}</p>`}</div>
+    ${completedRequests.length ? `<section class="partner-completed-section"><h2>${tr('partnerCompletedRequests')}</h2><div class="request-list completed">${completedRequests.map(item => partnerRequestCard(item, 'completed')).join('')}</div></section>` : ''}
+  </main>`;
+}
+
+function partnerLogPage() {
+  if (!state.partnerProfile.name) return partnerPage();
+  return `<main id="main" class="wrap section page partner-page">
+    <span class="eyebrow">${tr('partnerDashboard')}</span>
+    <h1>${tr('partnerLogTitle')}</h1>
     <section class="partner-log">
-      <div><h2>${tr('partnerLogTitle')}</h2>
+      <div>
         <form id="partnerActivityForm" class="partner-form compact">
           <label><span>${tr('partnerDate')}</span><input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
           <label><span>${tr('partnerService')}</span><select name="service">${PARTNER_SERVICES.map(([value, key]) => `<option value="${value}">${tr(key)}</option>`).join('')}</select></label>
@@ -823,7 +860,6 @@ function partnerPage() {
         </article>`).join('') : `<p class="empty-state">${tr('partnerNoActivity')}</p>`}</div>
       </div>
     </section>
-    ${completedRequests.length ? `<section><h2>${tr('partnerCompletedRequests')}</h2><div class="request-list completed">${completedRequests.map(item => partnerRequestCard(item, 'completed')).join('')}</div></section>` : ''}
   </main>`;
 }
 
@@ -1912,9 +1948,13 @@ function footer() {
 function render(options = {}) {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-Hans' : state.lang;
   document.title = tr('appTitle');
-  if (state.mode === 'helper' && state.page !== 'home') state.page = 'home';
+  const partnerPages = new Set(['home', 'partner-nearby', 'partner-active', 'partner-log']);
+  if (state.mode === 'helper' && !partnerPages.has(state.page)) state.page = 'home';
   const page = {
     home: homePage,
+    'partner-nearby': partnerNearbyPage,
+    'partner-active': partnerActivePage,
+    'partner-log': partnerLogPage,
     find: findPage,
     decision: decisionPage,
     nationwide: nationwidePage,
@@ -2546,7 +2586,8 @@ app.addEventListener('click', async event => {
     render({ focus: '#chatInput' });
   }
   if (target.matches('[data-page]')) {
-    state.page = state.mode === 'helper' ? 'home' : target.dataset.page;
+    const partnerPages = new Set(['home', 'partner-nearby', 'partner-active', 'partner-log']);
+    state.page = state.mode === 'helper' && !partnerPages.has(target.dataset.page) ? 'home' : target.dataset.page;
     state.errorKey = '';
     state.errorText = '';
     render({ focus: '#main' });

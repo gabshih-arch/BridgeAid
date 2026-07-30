@@ -1,10 +1,11 @@
-const CACHE = 'bridgeaid-v37';
+const CACHE = 'bridgeaid-v40';
 const ASSETS = [
   './',
   './index.html',
-  './css/styles.css?v=27',
-  './js/app.js?v=37',
-  './js/localization.js?v=20',
+  './css/styles.css?v=30',
+  './js/app.js?v=40',
+  './assets/bridgeaid-icon-4k.png',
+  './js/localization.js?v=21',
   './data/resources.js?v=12',
   './manifest.webmanifest',
   './js/services/storage.js',
