@@ -139,13 +139,14 @@ async function overpassResources(lat, lng, radius) {
   const body = `data=${encodeURIComponent(query)}`;
   const endpoints = [
     'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.nchc.org.tw/api/interpreter'
   ];
   const settled = await Promise.allSettled(endpoints.map(endpoint => fetchJson(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     body
-  }, 25000)));
+  }, 9000)));
   const resources = settled
     .filter(result => result.status === 'fulfilled')
     .flatMap(result => result.value.elements || [])
@@ -154,6 +155,155 @@ async function overpassResources(lat, lng, radius) {
     throw new Error('All community-data providers are unavailable');
   }
   return resources;
+}
+
+function distanceMiles(origin, lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return Math.round((6371 * 0.621371 * 2 * Math.asin(Math.sqrt(
+    Math.sin((lat - origin.lat) * Math.PI / 360) ** 2
+    + Math.cos(origin.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180)
+    * Math.sin((lng - origin.lng) * Math.PI / 360) ** 2
+  ))) * 10) / 10;
+}
+
+async function nominatimResourceFallback(location, point, category, radiusMiles = 15) {
+  const terms = {
+    food: ['food pantry', 'food bank', 'free meals'],
+    shelter: ['homeless shelter', 'emergency housing'],
+    health: ['community health center', 'free clinic'],
+    mental: ['mental health clinic', 'counseling center'],
+    legal: ['legal aid', 'immigration services'],
+    benefits: ['benefits assistance', 'social services'],
+    jobs: ['workforce center', 'employment assistance'],
+    family: ['family services', 'community center']
+  }[category] || ['community services', 'social services', 'community center'];
+  const settled = await Promise.allSettled(terms.map(term => fetchJson(
+    `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=us&limit=8&addressdetails=1&namedetails=1&extratags=1&q=${encodeURIComponent(`${term}, ${location}`)}`,
+    {},
+    8000
+  )));
+  const seen = new Set();
+  return settled
+    .filter(result => result.status === 'fulfilled')
+    .flatMap(result => result.value || [])
+    .map(item => {
+      const lat = Number(item.lat);
+      const lng = Number(item.lon);
+      const name = String(item.namedetails?.name || item.name || item.display_name?.split(',')[0] || '').trim();
+      const distance = distanceMiles(point, lat, lng);
+      const website = item.extratags?.website || item.extratags?.['contact:website'] || '';
+      const phone = item.extratags?.phone || item.extratags?.['contact:phone'] || '';
+      const hours = item.extratags?.opening_hours || '';
+      return {
+        id: `nominatim-${item.osm_type}-${item.osm_id}`,
+        name,
+        category: category === 'all' ? 'family' : category,
+        scope: 'location',
+        services: [category === 'all' ? 'family' : category],
+        lat,
+        lng,
+        address: item.display_name || '',
+        city: item.address?.city || item.address?.town || item.address?.village || '',
+        state: item.address?.state || '',
+        zip: item.address?.postcode || '',
+        phone,
+        website,
+        hours,
+        weeklyHours: null,
+        description: item.extratags?.description || '',
+        distance,
+        source: 'OpenStreetMap place search',
+        sourceUrls: [`https://www.openstreetmap.org/${item.osm_type}/${item.osm_id}`],
+        availabilityStatus: hours ? 'Schedule published' : 'Schedule uncertain',
+        eligibilityStatus: 'varies',
+        eligibilityResearchStatus: 'pending',
+        verificationStatus: 'Community-sourced — confirm with organization',
+        confidence: website && phone ? 0.7 : 0.45,
+        dateDiscovered: new Date().toISOString(),
+        discoveryStatus: 'verification_pending',
+        verificationPeriodDays: 1
+      };
+    })
+    .filter(item => item.name)
+    .filter(item => item.distance == null || item.distance <= radiusMiles * 1.35)
+    .filter(item => {
+      const key = item.name.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
+    .slice(0, 30);
+}
+
+async function photonResourceFallback(location, point, category, radiusMiles = 15) {
+  const terms = {
+    food: ['food pantry', 'food bank'],
+    shelter: ['homeless shelter', 'emergency housing'],
+    health: ['community health center', 'free clinic'],
+    mental: ['mental health clinic', 'counseling center'],
+    legal: ['legal aid', 'immigration services'],
+    benefits: ['benefits assistance', 'social services'],
+    jobs: ['workforce center', 'employment assistance'],
+    family: ['family services', 'community center']
+  }[category] || ['community services', 'social services'];
+  const settled = await Promise.allSettled(terms.map(term => fetchJson(
+    `https://photon.komoot.io/api/?limit=12&lang=en&bbox=-179.2,18.9,-66.4,71.6&q=${encodeURIComponent(`${term}, ${location}`)}`,
+    {},
+    8000
+  )));
+  const seen = new Set();
+  return settled
+    .filter(result => result.status === 'fulfilled')
+    .flatMap(result => result.value?.features || [])
+    .map(feature => {
+      const properties = feature.properties || {};
+      const coordinates = feature.geometry?.coordinates || [];
+      const lng = Number(coordinates[0]);
+      const lat = Number(coordinates[1]);
+      const name = String(properties.name || properties.osm_value || '').trim();
+      const distance = distanceMiles(point, lat, lng);
+      const street = [properties.housenumber, properties.street].filter(Boolean).join(' ');
+      return {
+        id: `photon-${properties.osm_type || 'place'}-${properties.osm_id || `${lat}-${lng}`}`,
+        name,
+        category: category === 'all' ? 'family' : category,
+        scope: 'location',
+        services: [category === 'all' ? 'family' : category],
+        lat,
+        lng,
+        address: [street, properties.city || properties.district || properties.county, properties.state, properties.postcode].filter(Boolean).join(', '),
+        city: properties.city || properties.district || '',
+        state: properties.state || '',
+        zip: properties.postcode || '',
+        phone: '',
+        website: '',
+        hours: '',
+        weeklyHours: null,
+        description: '',
+        distance,
+        source: 'OpenStreetMap place search',
+        sourceUrls: [`https://www.openstreetmap.org/search?query=${encodeURIComponent(`${name}, ${location}`)}`],
+        availabilityStatus: 'Schedule uncertain',
+        eligibilityStatus: 'varies',
+        eligibilityResearchStatus: 'pending',
+        verificationStatus: 'Community-sourced — confirm with organization',
+        confidence: 0.42,
+        dateDiscovered: new Date().toISOString(),
+        discoveryStatus: 'verification_pending',
+        verificationPeriodDays: 1
+      };
+    })
+    .filter(item => item.name)
+    .filter(item => item.distance == null || item.distance <= radiusMiles * 1.35)
+    .filter(item => {
+      const key = item.name.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
+    .slice(0, 30);
 }
 
 async function nominatimVolunteerFallback(location, point, category, radiusMiles = 15) {
@@ -190,13 +340,7 @@ async function nominatimVolunteerFallback(location, point, category, radiusMiles
         phone: item.extratags?.phone || item.extratags?.['contact:phone'] || '',
         website: item.extratags?.website || item.extratags?.['contact:website'] || '',
         description: '',
-        distance: Number.isFinite(lat) && Number.isFinite(lng)
-          ? Math.round((6371 * 0.621371 * 2 * Math.asin(Math.sqrt(
-            Math.sin((lat - point.lat) * Math.PI / 360) ** 2
-            + Math.cos(point.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180)
-            * Math.sin((lng - point.lng) * Math.PI / 360) ** 2
-          ))) * 10) / 10
-          : null,
+        distance: distanceMiles(point, lat, lng),
         sourceUrl: `https://www.openstreetmap.org/${item.osm_type}/${item.osm_id}`
       };
     })
@@ -277,13 +421,7 @@ async function volunteerOrganizationSearch(url) {
         phone: tags.phone || tags['contact:phone'] || '',
         website: tags.website || tags['contact:website'] || '',
         description: tags.description || tags.operator || '',
-        distance: Number.isFinite(lat) && Number.isFinite(lng)
-          ? Math.round((6371 * 0.621371 * 2 * Math.asin(Math.sqrt(
-            Math.sin((lat - point.lat) * Math.PI / 360) ** 2
-            + Math.cos(point.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180)
-            * Math.sin((lng - point.lng) * Math.PI / 360) ** 2
-          ))) * 10) / 10
-          : null,
+        distance: distanceMiles(point, lat, lng),
         sourceUrl: `https://www.openstreetmap.org/${element.type}/${element.id}`
       };
     })
@@ -297,10 +435,30 @@ async function volunteerOrganizationSearch(url) {
     })
     .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
     .slice(0, 30);
+  const fallbackOrganizations = organizations.length
+    ? []
+    : await Promise.allSettled([
+      nominatimVolunteerFallback(location, point, category, radiusMiles),
+      photonResourceFallback(location, point, category === 'foodBank' ? 'food' : 'family', radiusMiles)
+    ]).then(results => [...new Map(results
+      .filter(result => result.status === 'fulfilled')
+      .flatMap(result => result.value)
+      .map(item => [item.id, {
+        id: item.id,
+        name: item.name,
+        category: category === 'foodBank' ? 'foodBank' : category === 'meals' ? 'meals' : 'all',
+        address: item.address,
+        email: item.email || '',
+        phone: item.phone || '',
+        website: item.website || '',
+        description: item.description || '',
+        distance: item.distance,
+        sourceUrl: item.sourceUrl || item.sourceUrls?.[0] || ''
+      }])).values()].slice(0, 30));
   return remember(cacheKey, {
     location: point.label,
-    organizations,
-    providers: ['OpenStreetMap'],
+    organizations: organizations.length ? organizations : fallbackOrganizations,
+    providers: organizations.length ? ['OpenStreetMap'] : ['OpenStreetMap place search'],
     checkedAt: new Date().toISOString()
   });
 }
@@ -418,9 +576,46 @@ async function resourceSearch(url) {
   const savedArea = cached(areaKey);
   const usableSavedArea = forceFresh ? null : savedArea;
   let osm = usableSavedArea?.resources || [];
-  if (!osm.length) {
-    osm = await overpassResources(lat, lng, radius);
-    remember(areaKey, { resources: osm, providers: ['OpenStreetMap'] });
+  const targetedKey = `resources-targeted:v3:${lat.toFixed(4)}:${lng.toFixed(4)}:${radius}:${category}`;
+  const savedTargeted = forceFresh ? null : cached(targetedKey);
+  let targeted = savedTargeted?.resources || [];
+  const osmTask = osm.length
+    ? Promise.resolve(osm)
+    : overpassResources(lat, lng, radius).then(resources => {
+      osm = resources;
+      remember(areaKey, { resources, providers: ['OpenStreetMap'] });
+      return resources;
+    });
+  const targetedTask = targeted.length
+    ? Promise.resolve(targeted)
+    : Promise.any([
+      nominatimResourceFallback(locationLabel, { lat, lng }, category, radius),
+      photonResourceFallback(locationLabel, { lat, lng }, category, radius)
+    ].map(task => task.then(resources => {
+      if (!resources.length) throw new Error('No targeted resources');
+      return resources;
+    }))).then(resources => {
+      targeted = resources;
+      remember(targetedKey, { resources, providers: ['OpenStreetMap place search'] });
+      return resources;
+    });
+  const relevant = resources => category === 'all'
+    ? resources.length > 0
+    : resources.some(resource => resource.category === category || resource.services?.includes(category));
+  if (!relevant(osm) && !targeted.length) {
+    await Promise.any([
+      osmTask.then(resources => {
+        if (!relevant(resources)) throw new Error('No matching area resources');
+        return resources;
+      }),
+      targetedTask
+    ]).catch(() => {
+      throw new Error('All community-data providers are unavailable');
+    });
+  } else {
+    // Populate the missing cache without delaying an already useful result.
+    void osmTask.catch(() => {});
+    void targetedTask.catch(() => {});
   }
   const googleKey = `google:${lat.toFixed(4)}:${lng.toFixed(4)}:${radius}:${category}`;
   const savedGoogle = cached(googleKey);
@@ -430,12 +625,13 @@ async function resourceSearch(url) {
     google = await googleResources(lat, lng, radius, category, locationLabel).catch(() => []);
     remember(googleKey, { resources: google });
   }
-  const resources = [...new Map([...osm, ...google].map(item => [item.id, item])).values()];
+  const resources = [...new Map([...osm, ...targeted, ...google].map(item => [item.id, item])).values()];
   if (!resources.length) throw new Error('No search provider returned usable results');
   return {
     resources,
     providers: [
       ...(osm.length ? ['OpenStreetMap'] : []),
+      ...(targeted.length ? ['OpenStreetMap place search'] : []),
       ...(google.length ? ['Google Places'] : [])
     ],
     cached: Boolean(usableSavedArea),
