@@ -1523,7 +1523,7 @@ textarea:focus-visible {
 
 .partner-feature-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 14px;
     margin: 0 0 28px
 }
@@ -1534,6 +1534,113 @@ textarea:focus-visible {
 
 .partner-completed-section {
     margin-top: 34px
+}
+
+.partner-volunteer-intro {
+    max-width: 760px
+}
+
+.partner-volunteer-search {
+    display: grid;
+    grid-template-columns: minmax(230px, 1.4fr) minmax(190px, 1fr) auto;
+    gap: 12px;
+    align-items: end;
+    max-width: 900px;
+    margin: 24px 0 30px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: #fff;
+    box-shadow: var(--shadow)
+}
+
+.partner-volunteer-search label {
+    display: grid;
+    gap: 6px;
+    color: var(--blue);
+    font-size: .84rem;
+    font-weight: 850
+}
+
+.partner-volunteer-search input,
+.partner-volunteer-search select {
+    min-height: 52px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: #fff;
+    padding: 0 13px;
+    font: inherit
+}
+
+.partner-volunteer-results-title {
+    margin-bottom: 12px
+}
+
+.partner-distance-note {
+    color: var(--muted);
+    margin: -8px 0 24px
+}
+
+.volunteer-organization-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px
+}
+
+.volunteer-organization-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: #fff;
+    padding: 22px
+}
+
+.volunteer-card-top,
+.volunteer-card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap
+}
+
+.volunteer-card-top strong {
+    color: var(--blue)
+}
+
+.volunteer-organization-card h2,
+.volunteer-organization-card p {
+    margin: 0
+}
+
+.volunteer-organization-card dl {
+    display: grid;
+    gap: 11px;
+    margin: 0
+}
+
+.volunteer-organization-card dl > div {
+    display: grid;
+    gap: 3px
+}
+
+.volunteer-organization-card dt {
+    color: var(--muted);
+    font-size: .84rem;
+    font-weight: 800
+}
+
+.volunteer-organization-card dd {
+    margin: 0;
+    overflow-wrap: anywhere
+}
+
+.volunteer-card-actions {
+    margin-top: auto;
+    justify-content: flex-start
 }
 
 .partner-feature-card {
@@ -1726,10 +1833,22 @@ textarea:focus-visible {
     .request-list.completed {
         grid-template-columns: 1fr
     }
+
+    .volunteer-organization-grid {
+        grid-template-columns: 1fr
+    }
+
+    .partner-volunteer-search {
+        grid-template-columns: 1fr
+    }
 }
 
 @media(min-width:761px) and (max-width:1100px) {
     .partner-feature-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr))
+    }
+
+    .volunteer-organization-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr))
     }
 }

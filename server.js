@@ -156,6 +156,155 @@ async function overpassResources(lat, lng, radius) {
   return resources;
 }
 
+async function nominatimVolunteerFallback(location, point, category, radiusMiles = 15) {
+  const queries = category === 'foodBank'
+    ? ['food bank']
+    : category === 'meals'
+      ? ['homeless shelter', 'community center']
+      : category === 'foodRescue'
+        ? ['food bank', 'food rescue']
+        : ['food bank', 'community center', 'homeless shelter'];
+  const settled = await Promise.allSettled(queries.map(term => fetchJson(
+    `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=us&limit=8&addressdetails=1&extratags=1&q=${encodeURIComponent(`${term}, ${location}`)}`,
+    {},
+    9000
+  )));
+  const seen = new Set();
+  return settled
+    .filter(result => result.status === 'fulfilled')
+    .flatMap(result => result.value || [])
+    .map(item => {
+      const name = String(item.namedetails?.name || item.name || item.display_name?.split(',')[0] || '').trim();
+      const typeText = `${item.type || ''} ${item.category || ''} ${item.display_name || ''}`.toLowerCase();
+      const itemCategory = /food_bank|food bank|food rescue/.test(typeText)
+        ? 'foodBank'
+        : /shelter|community.centre|community center/.test(typeText) ? 'meals' : 'all';
+      const lat = Number(item.lat);
+      const lng = Number(item.lon);
+      return {
+        id: `volunteer-nominatim-${item.osm_type}-${item.osm_id}`,
+        name,
+        category: itemCategory,
+        address: item.display_name || '',
+        email: item.extratags?.email || item.extratags?.['contact:email'] || '',
+        phone: item.extratags?.phone || item.extratags?.['contact:phone'] || '',
+        website: item.extratags?.website || item.extratags?.['contact:website'] || '',
+        description: '',
+        distance: Number.isFinite(lat) && Number.isFinite(lng)
+          ? Math.round((6371 * 0.621371 * 2 * Math.asin(Math.sqrt(
+            Math.sin((lat - point.lat) * Math.PI / 360) ** 2
+            + Math.cos(point.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180)
+            * Math.sin((lng - point.lng) * Math.PI / 360) ** 2
+          ))) * 10) / 10
+          : null,
+        sourceUrl: `https://www.openstreetmap.org/${item.osm_type}/${item.osm_id}`
+      };
+    })
+    .filter(item => item.name)
+    .filter(item => item.distance == null || item.distance <= radiusMiles * 1.25)
+    .filter(item => {
+      const key = item.name.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
+    .slice(0, 30);
+}
+
+async function volunteerOrganizationSearch(url) {
+  const location = String(url.searchParams.get('location') || '').trim();
+  const category = String(url.searchParams.get('category') || 'all');
+  if (!location) throw new Error('Location is required');
+  const point = await geocode(location);
+  const radiusMiles = Math.min(25, Math.max(5, Number(url.searchParams.get('radius')) || 15));
+  const cacheKey = `volunteer:v2:${point.lat.toFixed(3)}:${point.lng.toFixed(3)}:${radiusMiles}:${category}`;
+  const saved = cached(cacheKey);
+  if (saved) return { ...saved, cached: true };
+  const meters = Math.round(radiusMiles * 1609.344);
+  const query = `[out:json][timeout:12];(nwr(around:${meters},${point.lat},${point.lng})[office=ngo];nwr(around:${meters},${point.lat},${point.lng})[amenity=food_bank];nwr(around:${meters},${point.lat},${point.lng})[amenity=community_centre];nwr(around:${meters},${point.lat},${point.lng})[amenity=social_facility];nwr(around:${meters},${point.lat},${point.lng})[social_facility];);out center tags;`;
+  const body = `data=${encodeURIComponent(query)}`;
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.nchc.org.tw/api/interpreter'
+  ];
+  const winner = await Promise.any([
+    ...endpoints.map(async endpoint => {
+      const payload = await fetchJson(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body
+      }, 14000);
+      if (!Array.isArray(payload.elements) || !payload.elements.length) throw new Error('Invalid volunteer search response');
+      return { elements: payload.elements };
+    }),
+    nominatimVolunteerFallback(location, point, category, radiusMiles).then(organizations => {
+      if (!organizations.length) throw new Error('No fallback volunteer organizations');
+      return { organizations };
+    })
+  ]).catch(() => {
+    throw new Error('Volunteer search providers are unavailable');
+  });
+  if (winner.organizations) {
+    return remember(cacheKey, {
+      location: point.label,
+      organizations: winner.organizations,
+      providers: ['OpenStreetMap place search'],
+      checkedAt: new Date().toISOString()
+    });
+  }
+  const elements = winner.elements;
+  const seen = new Set();
+  const organizations = elements
+    .map(element => {
+      const tags = element.tags || {};
+      const center = element.center || element;
+      const lat = Number(center.lat);
+      const lng = Number(center.lon);
+      const name = String(tags.name || tags.operator || '').trim();
+      const text = [name, tags.description, tags.amenity, tags.social_facility, tags.office].filter(Boolean).join(' ').toLowerCase();
+      const itemCategory = tags.amenity === 'food_bank' || /food|hunger|meal|pantry/.test(text)
+        ? 'foodBank'
+        : /shelter|homeless|housing|social_facility/.test(text) ? 'meals' : 'all';
+      const street = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ');
+      return {
+        id: `volunteer-osm-${element.type}-${element.id}`,
+        name,
+        category: itemCategory,
+        address: [street, tags['addr:city'] || tags['addr:place'], tags['addr:state'], tags['addr:postcode']].filter(Boolean).join(', '),
+        email: tags.email || tags['contact:email'] || '',
+        phone: tags.phone || tags['contact:phone'] || '',
+        website: tags.website || tags['contact:website'] || '',
+        description: tags.description || tags.operator || '',
+        distance: Number.isFinite(lat) && Number.isFinite(lng)
+          ? Math.round((6371 * 0.621371 * 2 * Math.asin(Math.sqrt(
+            Math.sin((lat - point.lat) * Math.PI / 360) ** 2
+            + Math.cos(point.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180)
+            * Math.sin((lng - point.lng) * Math.PI / 360) ** 2
+          ))) * 10) / 10
+          : null,
+        sourceUrl: `https://www.openstreetmap.org/${element.type}/${element.id}`
+      };
+    })
+    .filter(item => item.name)
+    .filter(item => category === 'all' || item.category === category)
+    .filter(item => {
+      const key = item.name.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
+    .slice(0, 30);
+  return remember(cacheKey, {
+    location: point.label,
+    organizations,
+    providers: ['OpenStreetMap'],
+    checkedAt: new Date().toISOString()
+  });
+}
+
 function googleCategoryQuery(category) {
   return {
     food: 'food pantry OR food bank OR free meals',
@@ -393,6 +542,10 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/api/resources') {
       json(response, 200, await resourceSearch(url));
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/api/volunteer-organizations') {
+      json(response, 200, await volunteerOrganizationSearch(url));
       return;
     }
     if (request.method === 'GET' && url.pathname === '/api/route') {

@@ -4,7 +4,7 @@ import {
   resources as sourceResources,
   nationwideResources
 } from '../data/resources.js?v=12';
-import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=22';
+import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=28';
 import {
   safeStorageGet,
   safeStorageSet,
@@ -194,6 +194,15 @@ const state = {
   helperPlan: safeArray(STORAGE.helperPlan),
   partnerProfile: safeObject(STORAGE.partnerProfile),
   partnerEditing: false,
+  partnerVolunteerSearch: {
+    location: '',
+    category: 'all',
+    searched: false,
+    loading: false,
+    error: '',
+    resolvedLocation: '',
+    results: []
+  },
   partnerActivities: safeArray(STORAGE.partnerActivities),
   partnerRequests: safeArray(STORAGE.partnerRequests),
   planConstraints: normalizePlanConstraints(),
@@ -499,6 +508,7 @@ function header() {
   const navigation = state.mode === 'helper'
     ? `${navButton('home', tr('partnerDashboard'))}
         ${navButton('partner-nearby', tr('partnerNearbyMatches'))}
+        ${navButton('partner-volunteer', tr('partnerVolunteerNearby'))}
         ${navButton('partner-active', tr('partnerActiveRequests'))}
         ${navButton('partner-log', tr('partnerLogTitle'))}`
     : `${navButton('home', tr('navHome'))}
@@ -724,8 +734,129 @@ const COMMUNITY_REQUESTS = [
   { id: 'request-distribution-1', zip: '19102', distance: 4.1, service: 'distribution', language: 'English', availability: 'weekend', title: 'Resource distribution', detail: 'Help distribute food and hygiene supplies.' }
 ];
 
+const VOLUNTEER_ORGANIZATIONS = [
+  {
+    name: 'Sharing Excess',
+    address: '5109 Warren Street, Philadelphia, PA 19139',
+    email: 'contact@sharingexcess.com',
+    distance: 2.1,
+    category: 'foodRescue',
+    typeKey: 'partnerVolunteerFoodRescue',
+    descriptionKey: 'partnerVolunteerSharingExcess',
+    availabilityKey: 'partnerVolunteerFlexible',
+    signupUrl: 'https://www.sharingexcess.com/get-involved/volunteer'
+  },
+  {
+    name: 'Philly House',
+    address: '302 N. 13th Street, Philadelphia, PA 19107',
+    email: 'volunteer@phillyhouse.org',
+    distance: 3.4,
+    category: 'meals',
+    typeKey: 'partnerVolunteerMealsShelter',
+    descriptionKey: 'partnerVolunteerPhillyHouse',
+    availabilityKey: 'partnerVolunteerScheduled',
+    signupUrl: 'https://www.phillyhouse.org/get-involved/volunteer'
+  },
+  {
+    name: 'Philabundance',
+    address: '3616 S. Galloway Street, Philadelphia, PA 19148',
+    email: 'volunteer@philabundance.org',
+    distance: 5.8,
+    category: 'foodBank',
+    typeKey: 'partnerVolunteerFoodBank',
+    descriptionKey: 'partnerVolunteerPhilabundance',
+    availabilityKey: 'partnerVolunteerWeekly',
+    signupUrl: 'https://www.philabundance.org/volunteer-opportunities/'
+  }
+];
+
+const NATIONAL_VOLUNTEER_DIRECTORIES = [
+  {
+    name: 'VolunteerMatch',
+    categories: ['all', 'foodRescue', 'meals', 'foodBank'],
+    descriptionKey: 'partnerDirectoryVolunteerMatch',
+    url: location => `https://www.volunteermatch.org/search/index.jsp/?l=${encodeURIComponent(location)}`
+  },
+  {
+    name: 'Idealist',
+    categories: ['all', 'foodRescue', 'meals', 'foodBank'],
+    descriptionKey: 'partnerDirectoryIdealist',
+    url: () => 'https://www.idealist.org/en/volunteer?q=&searchMode=true'
+  },
+  {
+    name: 'AmeriCorps',
+    categories: ['all', 'meals'],
+    descriptionKey: 'partnerDirectoryAmeriCorps',
+    url: () => 'https://www.americorps.gov/join/find-volunteer-opportunity'
+  },
+  {
+    name: 'Feeding America',
+    categories: ['all', 'foodRescue', 'foodBank'],
+    descriptionKey: 'partnerDirectoryFeedingAmerica',
+    url: () => 'https://www.feedingamerica.org/take-action/volunteer'
+  }
+];
+
 function partnerServiceLabel(value) {
   return tr(PARTNER_SERVICES.find(([id]) => id === value)?.[1] || 'partnerOther');
+}
+
+function volunteerOrganizationCard(organization) {
+  return `<article class="volunteer-organization-card">
+    <div class="volunteer-card-top">
+      <span class="tag">${tr(organization.typeKey)}</span>
+      <strong>${tr('partnerApproxDistance', { distance: organization.distance })}</strong>
+    </div>
+    <h2>${esc(organization.name)}</h2>
+    <p>${tr(organization.descriptionKey)}</p>
+    <dl>
+      <div><dt>${tr('partnerVolunteerAddress')}</dt><dd>${esc(organization.address)}</dd></div>
+      <div><dt>${tr('partnerVolunteerWhen')}</dt><dd>${tr(organization.availabilityKey)}</dd></div>
+      <div><dt>${tr('partnerVolunteerEmail')}</dt><dd><a href="mailto:${attr(organization.email)}">${esc(organization.email)}</a></dd></div>
+    </dl>
+    <div class="volunteer-card-actions">
+      <a class="primary" href="${attr(organization.signupUrl)}" target="_blank" rel="noopener noreferrer">${tr('partnerVolunteerSignUp')} ↗</a>
+      <a class="secondary" href="mailto:${attr(organization.email)}?subject=${encodeURIComponent(`Volunteer interest - ${organization.name}`)}">${tr('partnerVolunteerEmailAction')}</a>
+    </div>
+  </article>`;
+}
+
+function volunteerDirectoryCard(directory, location) {
+  return `<article class="volunteer-organization-card nationwide-volunteer-card">
+    <div class="volunteer-card-top">
+      <span class="tag">${tr('partnerNationwideDirectory')}</span>
+      <strong>${tr('partnerAllUnitedStates')}</strong>
+    </div>
+    <h2>${esc(directory.name)}</h2>
+    <p>${tr(directory.descriptionKey, { location })}</p>
+    <div class="volunteer-card-actions">
+      <a class="primary" href="${attr(directory.url(location))}" target="_blank" rel="noopener noreferrer">${tr('partnerSearchDirectory')} ↗</a>
+    </div>
+  </article>`;
+}
+
+function discoveredVolunteerCard(organization) {
+  const website = safeUrl(organization.website);
+  const signupSearch = `https://www.google.com/search?q=${encodeURIComponent(`${organization.name} ${state.partnerVolunteerSearch.resolvedLocation || state.partnerVolunteerSearch.location} volunteer signup official`)}`;
+  return `<article class="volunteer-organization-card">
+    <div class="volunteer-card-top">
+      <span class="tag">${tr(organization.category === 'foodBank' ? 'partnerVolunteerFoodBank' : organization.category === 'meals' ? 'partnerVolunteerMealsShelter' : 'partnerLocalOrganization')}</span>
+      ${Number.isFinite(organization.distance) ? `<strong>${tr('partnerApproxDistance', { distance: organization.distance })}</strong>` : ''}
+    </div>
+    <h2>${esc(organization.name)}</h2>
+    <p>${esc(organization.description || tr('partnerVolunteerConfirmRole'))}</p>
+    <dl>
+      ${organization.address ? `<div><dt>${tr('partnerVolunteerAddress')}</dt><dd>${esc(organization.address)}</dd></div>` : ''}
+      ${organization.email ? `<div><dt>${tr('partnerVolunteerEmail')}</dt><dd><a href="mailto:${attr(organization.email)}">${esc(organization.email)}</a></dd></div>` : ''}
+      ${organization.phone ? `<div><dt>${tr('phone')}</dt><dd><a href="tel:${attr(phoneHref(organization.phone))}">${esc(organization.phone)}</a></dd></div>` : ''}
+    </dl>
+    <div class="volunteer-card-actions">
+      ${website ? `<a class="primary" href="${attr(website)}" target="_blank" rel="noopener noreferrer">${tr('partnerCheckVolunteerPage')} ↗</a>` : ''}
+      <a class="${website ? 'secondary' : 'primary'}" href="${attr(signupSearch)}" target="_blank" rel="noopener noreferrer">${tr('partnerFindSignup')} ↗</a>
+      ${organization.email ? `<a class="secondary" href="mailto:${attr(organization.email)}?subject=${encodeURIComponent(`Volunteer interest - ${organization.name}`)}">${tr('partnerVolunteerEmailAction')}</a>` : ''}
+      <a class="${website || organization.email ? 'ghost' : 'primary'}" href="${attr(organization.sourceUrl)}" target="_blank" rel="noopener noreferrer">${tr('partnerViewOrganization')} ↗</a>
+    </div>
+  </article>`;
 }
 
 function partnerMatches() {
@@ -808,6 +939,10 @@ function partnerPage() {
         <span aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="11" cy="11" r="4"/><circle cx="23" cy="13" r="3"/><path d="M4 26c1-6 4-9 8-9s7 3 8 9M20 20c4 0 7 2 8 6"/></svg></span>
         <h2>${tr('partnerFindRequests')}</h2><p>${tr('partnerFindRequestsText')}</p><small>${tr('partnerOpenTool')} →</small>
       </button>
+      <button class="partner-feature-card" data-page="partner-volunteer">
+        <span aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 27S5 21 5 12a6 6 0 0 1 11-3 6 6 0 0 1 11 3c0 9-11 15-11 15Z"/><path d="M16 11v9M11.5 15.5h9"/></svg></span>
+        <h2>${tr('partnerVolunteerCardTitle')}</h2><p>${tr('partnerVolunteerCardText')}</p><small>${tr('partnerOpenTool')} →</small>
+      </button>
       <button class="partner-feature-card" data-page="partner-active">
         <span aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M5 6h22v16H14l-7 5v-5H5Z"/><path d="m11 14 3 3 7-7"/></svg></span>
         <h2>${tr('partnerManageRequests')}</h2><p>${tr('partnerManageRequestsText')}</p><small>${tr('partnerOpenTool')} →</small>
@@ -835,6 +970,41 @@ function partnerNearbyPage() {
   </main>`;
 }
 
+function partnerVolunteerPage() {
+  if (!state.partnerProfile.name) return partnerPage();
+  const searchLocation = state.partnerVolunteerSearch.location || state.partnerProfile.zip || 'Philadelphia';
+  const selectedCategory = state.partnerVolunteerSearch.category || 'all';
+  const organizations = state.partnerVolunteerSearch.results || [];
+  return `<main id="main" class="wrap section page partner-page">
+    <span class="eyebrow">${tr('partnerDashboard')}</span>
+    <h1>${tr('partnerVolunteerNearby')}</h1>
+    <p class="lead partner-volunteer-intro">${tr('partnerVolunteerSearchIntro')}</p>
+    <form id="partnerVolunteerSearchForm" class="partner-volunteer-search">
+      <label><span>${tr('partnerVolunteerLocation')}</span>
+        <input name="location" value="${attr(searchLocation)}" placeholder="${attr(tr('partnerVolunteerLocationPlaceholder'))}" required>
+      </label>
+      <label><span>${tr('partnerVolunteerType')}</span>
+        <select name="category">
+          <option value="all" ${selectedCategory === 'all' ? 'selected' : ''}>${tr('partnerVolunteerAll')}</option>
+          <option value="foodRescue" ${selectedCategory === 'foodRescue' ? 'selected' : ''}>${tr('partnerVolunteerFoodRescue')}</option>
+          <option value="meals" ${selectedCategory === 'meals' ? 'selected' : ''}>${tr('partnerVolunteerMealsShelter')}</option>
+          <option value="foodBank" ${selectedCategory === 'foodBank' ? 'selected' : ''}>${tr('partnerVolunteerFoodBank')}</option>
+        </select>
+      </label>
+      <button class="primary" type="submit">${tr('partnerVolunteerSearchButton')}</button>
+    </form>
+    ${state.partnerVolunteerSearch.loading ? `<div class="cache-state">${tr('partnerVolunteerSearching')}</div>` : ''}
+    ${state.partnerVolunteerSearch.error ? `<div class="error-banner">${esc(state.partnerVolunteerSearch.error)} <button class="ghost" data-partner-volunteer-retry>${tr('retry')}</button></div>` : ''}
+    ${state.partnerVolunteerSearch.searched && !state.partnerVolunteerSearch.loading && !state.partnerVolunteerSearch.error ? `<h2 class="partner-volunteer-results-title">${tr('partnerVolunteerResults', { location: state.partnerVolunteerSearch.resolvedLocation || searchLocation, count: organizations.length })}</h2>` : ''}
+    <p class="partner-distance-note">${tr('partnerVolunteerDistanceNote')}</p>
+    <section class="volunteer-organization-grid" aria-label="${attr(tr('partnerVolunteerNearby'))}">
+      ${organizations.map(discoveredVolunteerCard).join('')}
+      ${state.partnerVolunteerSearch.searched && !state.partnerVolunteerSearch.loading && !state.partnerVolunteerSearch.error && !organizations.length ? `<p class="empty-state">${tr('partnerVolunteerNoResults')}</p>` : ''}
+    </section>
+    ${state.partnerVolunteerSearch.searched && !organizations.length ? `<section class="partner-directory-fallback"><h2>${tr('partnerDirectoryFallback')}</h2><div class="volunteer-organization-grid">${NATIONAL_VOLUNTEER_DIRECTORIES.filter(item => selectedCategory === 'all' || item.categories.includes(selectedCategory)).map(item => volunteerDirectoryCard(item, searchLocation)).join('')}</div></section>` : ''}
+  </main>`;
+}
+
 function partnerActivePage() {
   if (!state.partnerProfile.name) return partnerPage();
   const activeRequests = state.partnerRequests.filter(item => item.status === 'active');
@@ -849,6 +1019,11 @@ function partnerActivePage() {
 
 function partnerLogPage() {
   if (!state.partnerProfile.name) return partnerPage();
+  const organizationSuggestions = [...new Set([
+    state.partnerProfile.organization,
+    ...state.partnerVolunteerSearch.results.map(item => item.name),
+    ...state.partnerActivities.map(item => item.organization)
+  ].map(value => String(value || '').trim()).filter(Boolean))].sort((left, right) => left.localeCompare(right));
   return `<main id="main" class="wrap section page partner-page">
     <span class="eyebrow">${tr('partnerDashboard')}</span>
     <h1>${tr('partnerLogTitle')}</h1>
@@ -856,6 +1031,8 @@ function partnerLogPage() {
       <div>
         <form id="partnerActivityForm" class="partner-form compact">
           <label><span>${tr('partnerDate')}</span><input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+          <label><span>${tr('partnerActivityOrganization')}</span><input name="organization" list="partnerOrganizationSuggestions" value="${attr(state.partnerProfile.organization || '')}" autocomplete="organization" placeholder="${attr(tr('partnerActivityOrganizationPlaceholder'))}" required></label>
+          <datalist id="partnerOrganizationSuggestions">${organizationSuggestions.map(name => `<option value="${attr(name)}"></option>`).join('')}</datalist>
           <label><span>${tr('partnerService')}</span><select name="service">${PARTNER_SERVICES.map(([value, key]) => `<option value="${value}">${tr(key)}</option>`).join('')}</select></label>
           <label><span>${tr('partnerHours')}</span><input type="number" name="hours" min="0.25" step="0.25" required></label>
           <label><span>${tr('partnerPeople')}</span><input type="number" name="people" min="0" step="1" required></label>
@@ -866,6 +1043,7 @@ function partnerLogPage() {
       <div><h2>${tr('partnerRecent')}</h2>
         <div class="activity-list">${state.partnerActivities.length ? state.partnerActivities.slice().reverse().map(item => `<article>
           <div><strong>${partnerServiceLabel(item.service)}</strong><span>${esc(item.date)}</span></div>
+          ${item.organization ? `<p class="partner-activity-organization">${esc(item.organization)}</p>` : ''}
           <p>${tr('partnerActivitySummary', { hours: item.hours, people: item.people })}</p>
           ${item.note ? `<small>${esc(item.note)}</small>` : ''}
           <button class="text-btn" data-partner-delete="${attr(item.id)}">${tr('remove')}</button>
@@ -1932,7 +2110,8 @@ function chatRecommendation(resource, language) {
 }
 
 function chat() {
-  const opening = state.mode === 'helper' ? tr('assistantHelperOpening') : tr('assistantSelfOpening');
+  const opening = state.mode === 'helper' ? tr('assistantPartnerOpening') : tr('assistantSelfOpening');
+  const placeholder = state.mode === 'helper' ? tr('assistantPartnerPlaceholder') : tr('chatPlaceholder');
   return `<button class="chat-launcher" data-chat aria-expanded="${state.chatOpen}">${tr('assistantName')} <span aria-hidden="true">${state.chatOpen ? '×' : '✦'}</span></button>
     ${state.chatOpen ? `<section class="chat-panel" aria-label="${attr(tr('assistantName'))}"
       data-response-ms="${state.chatMetrics.lastResponseMs === null ? '' : Math.round(state.chatMetrics.lastResponseMs)}"
@@ -1947,7 +2126,7 @@ function chat() {
         ${state.chatLoading ? `<div class="assistant-message chat-loading" role="status"><span class="spinner" aria-hidden="true"></span>${tr('assistantLoading')}</div>` : ''}
       </div>
       <form id="chatForm"><label class="sr-only" for="chatInput">${tr('assistantName')}</label>
-        <input id="chatInput" placeholder="${attr(tr('chatPlaceholder'))}">
+        <input id="chatInput" placeholder="${attr(placeholder)}">
         <button class="primary">${tr('send')}</button>
       </form>
     </section>` : ''}`;
@@ -1960,11 +2139,12 @@ function footer() {
 function render(options = {}) {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-Hans' : state.lang;
   document.title = tr('appTitle');
-  const partnerPages = new Set(['home', 'partner-nearby', 'partner-active', 'partner-log']);
+  const partnerPages = new Set(['home', 'partner-nearby', 'partner-volunteer', 'partner-active', 'partner-log']);
   if (state.mode === 'helper' && !partnerPages.has(state.page)) state.page = 'home';
   const page = {
     home: homePage,
     'partner-nearby': partnerNearbyPage,
+    'partner-volunteer': partnerVolunteerPage,
     'partner-active': partnerActivePage,
     'partner-log': partnerLogPage,
     find: findPage,
@@ -1976,7 +2156,7 @@ function render(options = {}) {
     privacy: privacyPage
   }[state.page]?.() || homePage();
   const partnerOnly = state.mode === 'helper';
-  app.innerHTML = `${header()}${page}${footer()}${partnerOnly ? '' : `${chat()}${requirementsPanel()}${reportPanel()}`}${modeSelector()}`;
+  app.innerHTML = `${header()}${page}${footer()}${chat()}${partnerOnly ? '' : `${requirementsPanel()}${reportPanel()}`}${modeSelector()}`;
   if (options.focus) requestAnimationFrame(() => document.querySelector(options.focus)?.focus());
 }
 
@@ -2366,10 +2546,103 @@ async function processReport(form) {
   }
 }
 
+function partnerChatCategory(message) {
+  const value = message.toLowerCase();
+  if (/food bank|pantry|distribution|food rescue|食物银行|食品发放|食物救援|banco de alimentos|despensa|rescate de alimentos/.test(value)) return 'foodBank';
+  if (/meal|shelter|serve food|送餐|供餐|庇护|comida|refugio/.test(value)) return 'meals';
+  return 'all';
+}
+
+function partnerOrganizationAsResource(organization) {
+  return {
+    id: `volunteer-${organization.id || organization.name}`,
+    name: organization.name,
+    address: organization.address || '',
+    category: 'all',
+    services: ['all'],
+    website: organization.website || organization.sourceUrl || '',
+    officialWebsite: organization.website || organization.sourceUrl || '',
+    phone: organization.phone || '',
+    distance: Number.isFinite(organization.distance) ? organization.distance : undefined,
+    weeklyHours: null,
+    verificationStatus: 'current',
+    lastVerified: new Date().toISOString().slice(0, 10)
+  };
+}
+
+async function sendPartnerChat(message) {
+  const responseStartedAt = performance.now();
+  const language = requestedLanguage(message)
+    || detectMessageLanguage(message, state.chatContext.language || state.lang);
+  state.chatMessages.push({ role: 'user', text: message, language });
+  state.chatLoading = true;
+  render();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+
+  const value = message.toLowerCase();
+  const location = locationFromMessage(message)
+    || (/\b\d{5}(?:-\d{4})?\b/.exec(message)?.[0])
+    || state.partnerVolunteerSearch.location
+    || state.partnerProfile.zip;
+  let text = '';
+  let recommendations = [];
+
+  if (/log|record|hour|service|记录|时数|服务记录|registrar|hora|servicio/.test(value)) {
+    text = tr('assistantPartnerLogHelp', {}, language);
+  } else if (/active|accepted|request|message|match|进行中|接受|请求|匹配|solicitud|aceptad|mensaje/.test(value)) {
+    const active = state.partnerRequests.filter(item => item.status === 'active').length;
+    text = tr('assistantPartnerRequestHelp', { count: active }, language);
+  } else {
+    const category = partnerChatCategory(message);
+    let organizations = state.partnerVolunteerSearch.results;
+    const locationChanged = location && location !== state.partnerVolunteerSearch.location;
+    if (location && (locationChanged || !organizations.length)) {
+      try {
+        const url = `/api/volunteer-organizations?location=${encodeURIComponent(location)}&category=${encodeURIComponent(category)}&radius=12`;
+        const response = await fetch(url, { signal: AbortSignal.timeout(18000) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        organizations = result.organizations || [];
+        state.partnerVolunteerSearch = {
+          location,
+          category,
+          searched: true,
+          loading: false,
+          error: '',
+          resolvedLocation: result.location || location,
+          results: organizations
+        };
+      } catch {
+        organizations = [];
+      }
+    }
+    recommendations = organizations.slice(0, 3).map(partnerOrganizationAsResource);
+    text = recommendations.length
+      ? tr('assistantPartnerFound', {
+        count: recommendations.length,
+        location: state.partnerVolunteerSearch.resolvedLocation || location
+      }, language)
+      : location
+        ? tr('assistantPartnerNoResults', { location }, language)
+        : tr('assistantPartnerNeedLocation', {}, language);
+  }
+
+  state.chatMessages.push({ role: 'assistant', text, language, recommendations });
+  state.chatContext = { ...state.chatContext, language, location, partner: true };
+  state.chatLoading = false;
+  state.chatMetrics.lastResponseMs = Math.max(0, performance.now() - responseStartedAt);
+  state.chatMetrics.strategy = 'partner-live-search';
+  render({ focus: '#chatInput' });
+}
+
 async function sendChat(form) {
   const input = form.querySelector('#chatInput');
   const message = input.value.trim();
   if (!message) return;
+  if (state.mode === 'helper') {
+    await sendPartnerChat(message);
+    return;
+  }
   const responseStartedAt = performance.now();
   performance.clearMarks?.('bridgeai-response-start');
   performance.clearMarks?.('bridgeai-response-ready');
@@ -2513,6 +2786,7 @@ function addPartnerActivity(form) {
   state.partnerActivities.push({
     id: `activity-${Date.now()}`,
     date: String(data.get('date') || ''),
+    organization: String(data.get('organization') || '').trim(),
     service: String(data.get('service') || ''),
     hours: Number(data.get('hours') || 0),
     people: Number(data.get('people') || 0),
@@ -2532,6 +2806,33 @@ function sendPartnerMessage(form) {
   render({ focus: '#main' });
 }
 
+async function searchPartnerVolunteers(form) {
+  const data = new FormData(form);
+  state.partnerVolunteerSearch = {
+    location: String(data.get('location') || '').trim(),
+    category: String(data.get('category') || 'all'),
+    searched: true,
+    loading: true,
+    error: '',
+    resolvedLocation: '',
+    results: []
+  };
+  render({ focus: '#partnerVolunteerSearchForm' });
+  try {
+    const url = `/api/volunteer-organizations?location=${encodeURIComponent(state.partnerVolunteerSearch.location)}&category=${encodeURIComponent(state.partnerVolunteerSearch.category)}&radius=12`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(18000) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || tr('partnerVolunteerSearchError'));
+    state.partnerVolunteerSearch.results = result.organizations || [];
+    state.partnerVolunteerSearch.resolvedLocation = result.location || state.partnerVolunteerSearch.location;
+  } catch {
+    state.partnerVolunteerSearch.error = tr('partnerVolunteerSearchError');
+  } finally {
+    state.partnerVolunteerSearch.loading = false;
+    render({ focus: '.partner-volunteer-results-title' });
+  }
+}
+
 app.addEventListener('submit', event => {
   event.preventDefault();
   if (event.target.matches('#searchForm')) submitSearch(event.target);
@@ -2541,6 +2842,7 @@ app.addEventListener('submit', event => {
   if (event.target.matches('#reportForm')) processReport(event.target);
   if (event.target.matches('#partnerRegisterForm')) registerPartner(event.target);
   if (event.target.matches('#partnerActivityForm')) addPartnerActivity(event.target);
+  if (event.target.matches('#partnerVolunteerSearchForm')) searchPartnerVolunteers(event.target);
   if (event.target.matches('.partner-message-form')) sendPartnerMessage(event.target);
 });
 
@@ -2562,6 +2864,9 @@ app.addEventListener('click', async event => {
     state.errorText = '';
     state.page = 'home';
     render({ focus: '#main' });
+  }
+  if (target.matches('[data-partner-volunteer-retry]')) {
+    document.querySelector('#partnerVolunteerSearchForm')?.requestSubmit();
   }
   if (target.matches('[data-partner-delete]')) {
     state.partnerActivities = state.partnerActivities.filter(item => item.id !== target.dataset.partnerDelete);
@@ -2604,7 +2909,7 @@ app.addEventListener('click', async event => {
     render({ focus: '#chatInput' });
   }
   if (target.matches('[data-page]')) {
-    const partnerPages = new Set(['home', 'partner-nearby', 'partner-active', 'partner-log']);
+    const partnerPages = new Set(['home', 'partner-nearby', 'partner-volunteer', 'partner-active', 'partner-log']);
     state.page = state.mode === 'helper' && !partnerPages.has(target.dataset.page) ? 'home' : target.dataset.page;
     state.errorKey = '';
     state.errorText = '';
