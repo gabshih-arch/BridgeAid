@@ -4,7 +4,7 @@ import {
   resources as sourceResources,
   nationwideResources
 } from '../data/resources.js?v=12';
-import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=19';
+import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=20';
 import {
   safeStorageGet,
   safeStorageSet,
@@ -61,7 +61,7 @@ import {
   assistantCategory,
   assistantNeedsLiveSearch,
   locationFromMessage
-} from './services/grounded-assistant.js?v=15';
+} from './services/grounded-assistant.js?v=16';
 import {
   createCorrectionReport,
   queueCorrection,

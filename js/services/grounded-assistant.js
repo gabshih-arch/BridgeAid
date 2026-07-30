@@ -21,12 +21,33 @@ const CATEGORY_TERMS = {
   legal: ['legal', 'lawyer', 'attorney', 'immigration', 'visa', 'citizenship', 'deportation', 'asylum', 'court', 'abogado', 'inmigración', 'ciudadanía', 'tribunal', '法律', '律师', '移民', '签证', '庇护', '公民', '法院']
 };
 
+const CATEGORY_LABEL_KEYS = {
+  food: 'categoryFood',
+  shelter: 'categoryShelter',
+  safe: 'categorySafe',
+  health: 'categoryHealth',
+  mental: 'categoryMental',
+  hygiene: 'categoryHygiene',
+  transport: 'categoryTransport',
+  benefits: 'categoryBenefits',
+  jobs: 'categoryJobs',
+  education: 'categoryEducation',
+  family: 'categoryFamily',
+  disability: 'categoryDisability',
+  veteran: 'categoryVeteran',
+  internet: 'categoryInternet',
+  legal: 'categoryLegal'
+};
+
 function normalizedText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
 export function assistantIntent(message) {
   const value = normalizedText(message);
+  if (/^(?:hi|hello|hey|hola|buenos dias|buenas|你好|您好|嗨)[!,. ]*$/.test(value)) return 'greeting';
+  if (/^(?:thanks|thank you|thx|gracias|muchas gracias|谢谢|感谢|多谢)[!,. ]*$/.test(value)) return 'thanks';
+  if (/why (?:this|that|recommend)|why is .* best|por que (?:este|ese|recom)|为什么(?:推荐|选|是)|为何推荐/.test(value)) return 'reason';
   if (/phone|call|contact|email|number|numero|telefono|contactar|llamar|telefono|电话|联系|邮箱|号码/.test(value)) return 'contact';
   if (/which (?:one|is)|best|closest|nearer|compare|recommend|good option|mejor|mas cerca|compar|recomiend|哪个|最好|最近|比较|推荐|合适/.test(value)) return 'compare';
   if (/eligible|eligibility|qualif|income|access|can i (?:use|get|receive)|accepting|walk.?in|elegib|requisito|puedo (?:acceder|recibir)|资格|符合|可以.*(?:使用|获得|去|申请)|能否|能不能/.test(value)) return 'eligibility';
@@ -148,6 +169,25 @@ function hasCurrentPublishedHours(resource) {
     || ['live_provider_check', 'verified_from_official_source'].includes(resource.scheduleVerificationStatus);
 }
 
+function recommendationDetails(resource, category, tr) {
+  const schedule = resourceScheduleState(resource);
+  const status = schedule.openNow
+    ? tr('assistantStatusOpen')
+    : schedule.availableToday
+      ? tr('assistantStatusToday')
+      : tr('assistantStatusConfirm');
+  const distance = Number.isFinite(resource.distance)
+    ? tr('assistantDistanceAway', { distance: `${resource.distance.toFixed(1)} mi` })
+    : '';
+  const categoryLabel = tr(CATEGORY_LABEL_KEYS[category] || 'categoryAll');
+  const action = resource.phone
+    ? tr('assistantNextCall')
+    : resource.registrationUrl || resource.applicationLinks.length
+      ? tr('assistantNextApply')
+      : tr('assistantNextWebsite');
+  return { status, distance, categoryLabel, action };
+}
+
 export function answerGroundedAssistant({
   message,
   selectedLanguage,
@@ -169,6 +209,13 @@ export function answerGroundedAssistant({
   const tr = (key, variables) => translate(language, key, variables);
   const nextContext = { ...context, category, location, intent, language };
 
+  if (intent === 'greeting') {
+    return { language, context: nextContext, text: tr('assistantFriendlyGreeting'), recommendations: [] };
+  }
+  if (intent === 'thanks') {
+    return { language, context: nextContext, text: tr('assistantFriendlyThanks'), recommendations: [] };
+  }
+
   if (timeSensitive && !liveSearchVerified) {
     return { language, context: nextContext, text: tr('assistantLiveVerificationUnavailable'), recommendations: [] };
   }
@@ -176,8 +223,8 @@ export function answerGroundedAssistant({
   if (requested && !assistantCategory(message) && intent === 'resources') {
     return { language, context: nextContext, text: tr('chatLanguageChanged'), recommendations: [] };
   }
-  if (!location) return { language, context: nextContext, text: tr('assistantNeedLocation'), recommendations: [], followUp: 'location' };
-  if (!category && intent === 'resources') return { language, context: nextContext, text: tr('assistantNeedNeed'), recommendations: [], followUp: 'need' };
+  if (!location) return { language, context: nextContext, text: tr('assistantNeedLocationFriendly'), recommendations: [], followUp: 'location' };
+  if (!category && intent === 'resources') return { language, context: nextContext, text: tr('assistantNeedNeedFriendly'), recommendations: [], followUp: 'need' };
 
   const recommended = usefulResources(resources, category, language, { prioritizeOpen: timeSensitive });
   const chosenSource = mentionedResource || selectedResource || recommended[0];
@@ -185,6 +232,22 @@ export function answerGroundedAssistant({
   if (!chosen) return { language, context: nextContext, text: tr('assistantNoVerified'), recommendations: [] };
   nextContext.resourceId = chosen.id;
   nextContext.recommendationIds = recommended.map(resource => resource.id);
+
+  if (intent === 'reason') {
+    const details = recommendationDetails(chosen, category || chosen.category, tr);
+    return {
+      language,
+      context: nextContext,
+      text: tr('assistantWhyRecommended', {
+        program: chosen.name,
+        category: details.categoryLabel,
+        distance: details.distance,
+        status: details.status,
+        action: details.action
+      }),
+      recommendations: [chosen]
+    };
+  }
 
   if (intent === 'hours') {
     if (timeSensitive) {
@@ -274,7 +337,18 @@ export function answerGroundedAssistant({
   return {
     language,
     context: nextContext,
-    text: tr('assistantFound', { count: recommended.length, location }),
+    text: (() => {
+      const details = recommendationDetails(chosen, category || chosen.category, tr);
+      return tr('assistantSmartFound', {
+        program: chosen.name,
+        category: details.categoryLabel,
+        location,
+        distance: details.distance,
+        status: details.status,
+        action: details.action,
+        count: Math.max(0, recommended.length - 1)
+      });
+    })(),
     recommendations: recommended
   };
 }

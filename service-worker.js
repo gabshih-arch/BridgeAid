@@ -1,10 +1,10 @@
-const CACHE = 'bridgeaid-v36';
+const CACHE = 'bridgeaid-v37';
 const ASSETS = [
   './',
   './index.html',
   './css/styles.css?v=27',
-  './js/app.js?v=36',
-  './js/localization.js?v=19',
+  './js/app.js?v=37',
+  './js/localization.js?v=20',
   './data/resources.js?v=12',
   './manifest.webmanifest',
   './js/services/storage.js',
@@ -19,7 +19,7 @@ const ASSETS = [
   './js/services/decision-plan-service.js',
   './js/services/situation-service.js',
   './js/services/eligibility-data-service.js',
-  './js/services/grounded-assistant.js?v=15',
+  './js/services/grounded-assistant.js?v=16',
   './js/services/local-eligibility-service.js?v=12',
   './js/services/nationwide-quiz-service.js',
   './js/services/correction-service.js',
