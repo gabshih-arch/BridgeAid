@@ -93,7 +93,8 @@ summary:focus-visible {
     color: var(--blue);
     font-size: 1.22rem;
     font-weight: 900;
-    text-align: left
+    text-align: left;
+    flex-shrink: 0
 }
 
 .brand small {
@@ -128,7 +129,8 @@ summary:focus-visible {
     gap: 4px;
     flex: 1;
     flex-wrap: nowrap;
-    align-items: center
+    align-items: center;
+    min-width: 0
 }
 
 .nav-links button {
@@ -151,7 +153,8 @@ summary:focus-visible {
 .nav-actions {
     display: flex;
     gap: 8px;
-    align-items: center
+    align-items: center;
+    flex-shrink: 0
 }
 
 .nav-actions select,
@@ -590,7 +593,7 @@ footer small {
     opacity: .78
 }
 
-@media(max-width:950px) {
+@media(max-width:1120px) {
     .category-grid {
         grid-template-columns: repeat(3, 1fr)
     }
@@ -858,18 +861,86 @@ footer small {
 
 .generated-plan ol {
     display: grid;
-    gap: 13px;
-    padding-left: 24px
+    gap: 22px;
+    padding: 0;
+    list-style: none
 }
 
 .generated-plan ol>li {
-    border-radius: 12px;
-    background: var(--soft);
-    padding: 14px 16px
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--white);
+    padding: 22px;
+    box-shadow: 0 6px 18px rgba(18, 59, 104, .06)
 }
 
 .generated-plan li p {
-    margin: 7px 0 0
+    margin: 10px 0 0
+}
+
+.plan-card-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--navy);
+    font-size: 1.2rem
+}
+
+.plan-step-number {
+    display: grid;
+    place-items: center;
+    flex: 0 0 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--orange);
+    color: var(--white);
+    font-weight: 900
+}
+
+.plan-action {
+    color: var(--muted);
+    line-height: 1.55
+}
+
+.plan-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 18px
+}
+
+.plan-fact {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    border-radius: 12px;
+    background: var(--soft);
+    padding: 14px
+}
+
+.plan-fact span {
+    color: var(--muted);
+    font-size: .78rem;
+    font-weight: 800;
+    letter-spacing: .04em;
+    text-transform: uppercase
+}
+
+.plan-fact strong {
+    color: var(--navy);
+    line-height: 1.35
+}
+
+.plan-time {
+    border-left: 4px solid var(--orange)
+}
+
+.plan-time strong {
+    font-size: 1.08rem
+}
+
+.plan-why {
+    grid-column: 1 / -1
 }
 
 .decision-empty {
@@ -909,6 +980,14 @@ footer small {
 
     .decision-planner {
         padding: 17px
+    }
+
+    .plan-facts {
+        grid-template-columns: 1fr
+    }
+
+    .plan-why {
+        grid-column: auto
     }
 }
 
@@ -1152,6 +1231,7 @@ textarea:focus-visible {
 }
 
 .mission-grid article,
+.mission-card,
 .nationwide-quiz,
 .quiz-result-card {
     border: 1px solid var(--line);
@@ -1160,7 +1240,34 @@ textarea:focus-visible {
     background: #fff
 }
 
-.mission-grid article > span {
+.mission-card {
+    width: 100%;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease
+}
+
+.mission-card:hover {
+    transform: translateY(-3px);
+    border-color: #9ecabc;
+    box-shadow: 0 10px 26px rgba(18, 59, 104, .1)
+}
+
+.mission-card h2,
+.mission-card p {
+    margin-bottom: 0
+}
+
+.mission-card small {
+    display: block;
+    margin-top: 18px;
+    color: var(--teal);
+    font-weight: 850
+}
+
+.mission-grid article > span,
+.mission-card > span {
     display: grid;
     place-items: center;
     width: 44px;
@@ -1170,6 +1277,32 @@ textarea:focus-visible {
     color: var(--blue);
     font-size: 1.25rem;
     font-weight: 900
+}
+
+.mission-card > span svg {
+    width: 27px;
+    height: 27px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round
+}
+
+.mission-card > span .icon-spark {
+    fill: var(--orange);
+    stroke: var(--orange);
+    stroke-width: 1.2
+}
+
+.form-error {
+    margin: 14px 0;
+    border-left: 4px solid var(--orange);
+    border-radius: 8px;
+    background: #fff2e9;
+    color: #7d2d12;
+    padding: 11px 13px;
+    font-weight: 750
 }
 
 .nationwide-quiz {

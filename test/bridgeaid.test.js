@@ -86,6 +86,7 @@ import {
 import {
   assistantIntent,
   assistantCategory,
+  assistantNeedsLiveSearch,
   locationFromMessage,
   answerGroundedAssistant
 } from '../js/services/grounded-assistant.js';
@@ -1180,6 +1181,59 @@ test('assistant understands multilingual categories, locations, and distinct int
   assert.equal(locationFromMessage('Find food near Seattle, WA'), 'Seattle, WA');
   assert.equal(assistantIntent('What time are you open?'), 'hours');
   assert.equal(assistantIntent('How do I apply?'), 'registration');
+  assert.equal(assistantIntent('What is their phone number?'), 'contact');
+  assert.equal(assistantIntent('哪个最好？'), 'compare');
+  assert.equal(assistantCategory('I need groceries and a food bank'), 'food');
+  assert.equal(assistantCategory('Necesito ayuda con cupones EBT'), 'benefits');
+  assert.equal(assistantNeedsLiveSearch('Which food pantry is open right now?'), true);
+  assert.equal(assistantNeedsLiveSearch('今天哪家还在营业？'), true);
+});
+
+test('time-sensitive assistant answers recommend verified open resources first', () => {
+  const resources = [
+    { id: 'closed', name: 'Closed Pantry', category: 'food', services: ['food'], address: '1 Main St', sourceUrls: ['https://closed.example'] },
+    { id: 'open', name: 'Online Pantry Intake', category: 'food', services: ['food'], onlineAlwaysAvailable: true, address: '2 Main St', sourceUrls: ['https://open.example'] }
+  ];
+  const answer = answerGroundedAssistant({
+    message: 'Which food option is open right now?',
+    selectedLanguage: 'en',
+    currentLocation: 'Philadelphia',
+    resources,
+    translate
+  });
+  assert.equal(answer.recommendations.length, 1);
+  assert.equal(answer.recommendations[0].id, 'open');
+  assert.match(answer.text, /open now/i);
+});
+
+test('assistant resolves named, ordinal, and pronoun follow-ups from conversation context', () => {
+  const resources = [
+    { id: 'one', name: 'First Community Pantry', category: 'food', services: ['food'], address: '1 Main St', phone: '215-555-0101', sourceUrls: ['https://one.example'] },
+    { id: 'two', name: 'Second Community Pantry', category: 'food', services: ['food'], address: '2 Main St', phone: '215-555-0102', sourceUrls: ['https://two.example'] }
+  ];
+  const initial = answerGroundedAssistant({
+    message: 'Find food', selectedLanguage: 'en', currentLocation: 'Philadelphia', resources, translate
+  });
+  const second = answerGroundedAssistant({
+    message: 'What is the phone number for the second one?',
+    selectedLanguage: 'en',
+    currentLocation: 'Philadelphia',
+    resources,
+    context: initial.context,
+    translate
+  });
+  assert.equal(second.recommendations[0].id, 'two');
+  assert.match(second.text, /215-555-0102/);
+  const followUp = answerGroundedAssistant({
+    message: 'Where is it?',
+    selectedLanguage: 'en',
+    currentLocation: 'Philadelphia',
+    resources,
+    context: second.context,
+    translate
+  });
+  assert.equal(followUp.recommendations[0].id, 'two');
+  assert.match(followUp.text, /2 Main St/);
 });
 
 test('assistant language requests are not mistaken for locations', () => {

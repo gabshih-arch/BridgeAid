@@ -92,8 +92,8 @@ export function sourcePriority(resource) {
   ].filter((url, index, values) => url && values.indexOf(url) === index);
 }
 
-export async function verifyResourceSchedule(resource, fetcher = fetch, now = new Date()) {
-  if (resource.weeklyHours) {
+export async function verifyResourceSchedule(resource, fetcher = fetch, now = new Date(), { force = false, skipLocal = false } = {}) {
+  if (resource.weeklyHours && !force) {
     return {
       ...resource,
       scheduleLabel: resource.scheduleLabel || 'published',
@@ -104,6 +104,17 @@ export async function verifyResourceSchedule(resource, fetcher = fetch, now = ne
   const attempts = [];
   for (const url of sourcePriority(resource).slice(0, 6)) {
     try {
+      if (!skipLocal && fetcher === globalThis.fetch && typeof window !== 'undefined' && /^https?:/i.test(url)) {
+        const local = await fetcher(`/api/verify-hours?url=${encodeURIComponent(url)}`, {
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(9000)
+            : undefined
+        });
+        if (local.ok) {
+          const verified = await local.json();
+          if (verified?.weeklyHours || verified?.hours) return { ...resource, ...verified };
+        }
+      }
       const response = await fetcher(url, {
         headers: { Accept: 'text/html,application/json' },
         signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'

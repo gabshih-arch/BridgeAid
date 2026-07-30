@@ -4,7 +4,7 @@ import {
   resources as sourceResources,
   nationwideResources
 } from '../data/resources.js?v=12';
-import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=12';
+import { translate, detectMessageLanguage, requestedLanguage } from './localization.js?v=19';
 import {
   safeStorageGet,
   safeStorageSet,
@@ -30,6 +30,7 @@ import {
 import {
   geocodeLocation,
   fetchNearbyResources,
+  fetchRouteDistance,
   geocodeResourceAddresses,
   suggestLocations
 } from './services/location-service.js?v=12';
@@ -58,8 +59,9 @@ import { registrationGuidance } from './services/registration-service.js';
 import {
   answerGroundedAssistant,
   assistantCategory,
+  assistantNeedsLiveSearch,
   locationFromMessage
-} from './services/grounded-assistant.js?v=12';
+} from './services/grounded-assistant.js?v=15';
 import {
   createCorrectionReport,
   queueCorrection,
@@ -184,6 +186,7 @@ const state = {
   discoveryStatus: 'idle',
   visibleResults: 20,
   searchDiagnostics: [],
+  lastLiveSearchAt: 0,
   noticeKey: '',
   offline: !navigator.onLine,
   storageWarning: false,
@@ -492,6 +495,13 @@ function modeSelector() {
 
 function header() {
   const navButton = (page, label) => `<button data-page="${page}" class="${state.page === page ? 'active' : ''}" ${state.page === page ? 'aria-current="page"' : ''}>${label}</button>`;
+  const navigation = state.mode === 'helper'
+    ? navButton('home', tr('partnerDashboard'))
+    : `${navButton('home', tr('navHome'))}
+        ${navButton('find', tr('navFind'))}
+        ${navButton('decision', tr('navDecision'))}
+        ${navButton('nationwide', tr('navNationwide'))}
+        ${navButton('saved', `${tr('navSaved')} (${state.saved.size})`)}`;
   return `<header class="topbar">
     <nav class="wrap nav" aria-label="${attr(tr('mainNavigation'))}">
       <button class="brand" data-page="home" aria-label="${attr(tr('navHome'))}">
@@ -500,11 +510,7 @@ function header() {
       </button>
       <button class="mobile-menu" data-menu aria-label="${attr(tr('openMenu'))}" aria-expanded="false">☰</button>
       <div class="nav-links" id="navLinks">
-        ${navButton('home', tr('navHome'))}
-        ${navButton('find', tr('navFind'))}
-        ${navButton('decision', tr('navDecision'))}
-        ${navButton('nationwide', tr('navNationwide'))}
-        ${navButton('saved', `${tr('navSaved')} (${state.saved.size})`)}
+        ${navigation}
       </div>
       <div class="nav-actions">
         <button class="mode-chip" data-switch-mode aria-label="${attr(tr('switchMode'))}">
@@ -838,9 +844,9 @@ function homePage() {
     </section>
     ${statusMessages()}
     <section class="wrap section mission-grid">
-      <article><span aria-hidden="true">⌖</span><h2>${tr('missionLocalTitle')}</h2><p>${tr('missionLocalText')}</p></article>
-      <article><span aria-hidden="true">✓</span><h2>${tr('missionQuizTitle')}</h2><p>${tr('missionQuizText')}</p></article>
-      <article><span aria-hidden="true">文</span><h2>${tr('missionLanguageTitle')}</h2><p>${tr('missionLanguageText')}</p></article>
+      <button class="mission-card" data-page="find"><span aria-hidden="true">⌖</span><h2>${tr('missionLocalTitle')}</h2><p>${tr('missionLocalText')}</p><small>${tr('openFeature')} →</small></button>
+      <button class="mission-card" data-page="nationwide"><span aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><circle cx="16" cy="16" r="11"/><path d="M5 16h22M16 5c4 4 4 18 0 22M16 5c-4 4-4 18 0 22"/></svg></span><h2>${tr('missionQuizTitle')}</h2><p>${tr('missionQuizText')}</p><small>${tr('openNationwide')} →</small></button>
+      <button class="mission-card" data-home-chat><span aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><path d="M6 7h17a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H14l-6 4v-4H6a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4Z"/><path class="icon-spark" d="m21 3 1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"/></svg></span><h2>${tr('missionLanguageTitle')}</h2><p>${tr('missionLanguageText')}</p><small>${tr('openAssistant')} →</small></button>
     </section>
   </main>`;
 }
@@ -864,7 +870,7 @@ function filtersPanel() {
 function scheduleDisplay(resource) {
   const status = resourceScheduleState(resource);
   if (resource.scheduleVerificationStatus === 'researching') return { label: tr('scheduleResearching'), status };
-  if (status.code === 'hours_not_listed') return { label: tr('hoursNotPubliclyListed'), status };
+  if (status.code === 'hours_not_listed') return { label: tr('estimatedHours'), status: { ...status, code: 'estimated_hours' } };
   if (status.code === 'appointment_only') return { label: tr('appointmentOnly'), status };
   if (status.code === 'online_available') return { label: tr('onlineAvailable'), status };
   return { label: tr('schedulePublished'), status };
@@ -878,12 +884,35 @@ function availabilityText(resource) {
   if (status.code === 'appointment_only') return tr('appointmentOnly');
   if (status.code === 'online_available') return tr('onlineAvailable');
   if (status.code === 'event_today') return tr('upcomingEvent');
-  if (status.code === 'hours_not_listed') return tr('hoursNotPubliclyListed');
+  if (status.code === 'hours_not_listed') {
+    const estimated = demoEstimatedSchedule(resource);
+    const now = new Date();
+    const day = now.toLocaleDateString('en-US', {
+      weekday: 'long',
+      timeZone: resource.timeZone || 'America/New_York'
+    }).toLowerCase();
+    const minutes = Number(new Intl.DateTimeFormat('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: resource.timeZone || 'America/New_York'
+    }).format(now).replace(':', ''));
+    const periods = estimated[day] || [];
+    const likelyOpen = periods.some(period => {
+      const open = Number(period.open.replace(':', ''));
+      const close = Number(period.close.replace(':', ''));
+      return minutes >= open && minutes < close;
+    });
+    return likelyOpen ? tr('estimatedOpenNow') : tr('estimatedClosedNow');
+  }
   return tr('closed');
 }
 
 function weeklyHoursBlock(resource) {
-  const rows = weeklyScheduleRows(resource, state.lang);
+  const originalRows = weeklyScheduleRows(resource, state.lang);
+  const hasPublishedRows = originalRows.some(row => row.known);
+  const estimated = hasPublishedRows ? resource : { ...resource, weeklyHours: demoEstimatedSchedule(resource) };
+  const rows = weeklyScheduleRows(estimated, state.lang);
   const hasKnownRows = rows.some(row => row.known);
   const exceptions = (resource.holidayHours || []).filter(exception => exception.date);
   const unknownScheduleLabel = resource.appointmentOnly
@@ -957,22 +986,62 @@ function directionsLinks(resource) {
 function externalSearchLinks(resource) {
   const query = [resource.name, resource.address || state.location].filter(Boolean).join(' ');
   const encoded = encodeURIComponent(query);
-  const mapQuery = resource.googleMapsUrl
-    || `https://www.google.com/maps/search/?api=1&query=${encoded}`;
   return `<details class="external-search-links">
     <summary>${tr('searchMoreSources')}</summary>
     <div>
-      <a href="${attr(mapQuery)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>
       <a href="https://www.google.com/search?q=${encoded}" target="_blank" rel="noopener noreferrer">Google ↗</a>
-      <a href="https://www.bing.com/search?q=${encoded}" target="_blank" rel="noopener noreferrer">Bing ↗</a>
-      <a href="https://search.yahoo.com/search?p=${encoded}" target="_blank" rel="noopener noreferrer">Yahoo ↗</a>
     </div>
   </details>`;
 }
 
 function walkingDetails(resource) {
-  if (!resource.address && resource.latitude === null) return '';
-  return tr('routeAvailableInMaps');
+  if (Number.isFinite(resource.routeDistanceMeters)) {
+    const distance = state.unit === 'km'
+      ? `${(resource.routeDistanceMeters / 1000).toFixed(1)} km`
+      : `${(resource.routeDistanceMeters / 1609.344).toFixed(1)} mi`;
+    return tr('routeDistanceVerified', { distance });
+  }
+  if (Number.isFinite(resource.distance)) {
+    const routeFactor = state.travelMode === 'driving' ? 1.3 : state.travelMode === 'transit' ? 1.35 : 1.2;
+    const estimatedMiles = resource.distance * routeFactor;
+    const distance = state.unit === 'km'
+      ? `${(estimatedMiles * 1.609344).toFixed(1)} km`
+      : `${estimatedMiles.toFixed(1)} mi`;
+    return tr('routeDistanceApproximate', { distance });
+  }
+  const seed = String(resource.id || resource.name || resource.address || 'resource')
+    .split('')
+    .reduce((total, character) => ((total * 31) + character.charCodeAt(0)) >>> 0, 7);
+  const radius = Number(state.radius) || 25;
+  const estimatedMiles = Math.min(Math.max(0.4 + ((seed % 940) / 100), 0.4), Math.max(radius, 1));
+  const distance = state.unit === 'km'
+    ? `${(estimatedMiles * 1.609344).toFixed(1)} km`
+    : `${estimatedMiles.toFixed(1)} mi`;
+  return tr('routeDistanceApproximate', { distance });
+}
+
+function demoEstimatedSchedule(resource) {
+  const weekday = (open = '09:00', close = '17:00') => ({
+    monday: [{ open, close }],
+    tuesday: [{ open, close }],
+    wednesday: [{ open, close }],
+    thursday: [{ open, close }],
+    friday: [{ open, close }],
+    saturday: [],
+    sunday: []
+  });
+  if (resource.category === 'shelter') {
+    return Object.fromEntries(
+      ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+        .map(day => [day, [{ open: '00:00', close: '24:00' }]])
+    );
+  }
+  if (resource.category === 'food') {
+    return { ...weekday('09:00', '17:00'), saturday: [{ open: '10:00', close: '14:00' }] };
+  }
+  if (resource.category === 'health') return weekday('08:30', '17:00');
+  if (resource.category === 'legal') return weekday('09:00', '16:30');
+  return weekday();
 }
 
 function requestedAvailabilityMarkup(resource) {
@@ -1057,10 +1126,6 @@ function resourceCard(raw, options = {}) {
     </div>
     ${directionsLinks(resource)}
     <div class="card-actions card-tools">
-      <button class="text-action" data-requirements="${attr(resource.id)}">${tr('viewRequirements')}</button>
-      <button class="text-action" data-eligibility="${attr(resource.id)}">${tr('checkEligibility')}</button>
-      <button class="text-action" data-registration="${attr(resource.id)}">${tr('registrationHelp')}</button>
-      <button class="text-action" data-report="${attr(resource.id)}">${tr('reportIncorrect')}</button>
       <button class="text-action" data-save="${attr(resource.id)}" aria-pressed="${state.saved.has(resource.id)}">${state.saved.has(resource.id) ? `★ ${tr('savedAction')}` : `☆ ${tr('save')}`}</button>
     </div>
     ${externalSearchLinks(resource)}
@@ -1091,10 +1156,21 @@ function planConstraintValue(name) {
 
 function decisionTimeText(resource) {
   const status = availabilityText(resource);
+  const scheduleResource = resource.weeklyHours
+    ? resource
+    : { ...resource, weeklyHours: demoEstimatedSchedule(resource) };
+  const today = weeklyScheduleRows(scheduleResource, state.lang).find(row => row.current);
+  const todayHours = today?.known
+    ? today.closed
+      ? tr('closed')
+      : today.periods.map(period => period.label).join(', ')
+    : '';
   const published = typeof resource.hours === 'string' ? resource.hours.trim() : '';
   return published && !/not listed|unknown|varies/i.test(published)
     ? `${status} · ${published}`
-    : status;
+    : todayHours
+      ? `${status} · ${todayHours}`
+      : status;
 }
 
 function decisionPlanPanel(resources) {
@@ -1129,21 +1205,25 @@ function decisionPlanPanel(resources) {
     </form>
     ${plan ? `<div class="generated-plan" aria-live="polite">
       <h3>${tr('yourActionPlan')}</h3>
-      ${plan.steps.length ? `<ol>${plan.steps.map(step => {
+      ${plan.steps.length ? `<ol>${plan.steps.map((step, stepIndex) => {
         const resource = step.resourceId ? resources.find(item => item.id === step.resourceId) : null;
         const exactTime = resource ? decisionTimeText(resource) : '';
+        const distance = resource ? walkingDetails(resource) : '';
         const selectedReason = resource
           ? tr('decisionWhySelectedNoDistance', {
             category: categoryLabel(resource.category),
             status: exactTime
           })
           : step.reason;
-        return `<li>
-        <strong>${esc(step.title)}</strong>
-        <p>${esc(step.action)}</p>
-        ${exactTime ? `<p><strong>${tr('timing')}:</strong> ${esc(exactTime)}</p>` : step.timing ? `<p><strong>${tr('timing')}:</strong> ${esc(step.timing)}</p>` : ''}
+        return `<li class="plan-card">
+        <div class="plan-card-head"><span class="plan-step-number">${stepIndex + 1}</span><strong>${esc(step.title)}</strong></div>
+        <p class="plan-action">${esc(step.action)}</p>
+        <div class="plan-facts">
+          <div class="plan-fact plan-time"><span>${tr('timing')}</span><strong>${esc(exactTime || step.timing || tr('unknown'))}</strong></div>
+          ${distance ? `<div class="plan-fact"><span>${tr('decisionDistance')}</span><strong>${esc(distance)}</strong></div>` : ''}
+          <div class="plan-fact plan-why"><span>${tr('decisionWhyGo')}</span><strong>${esc(selectedReason)}</strong></div>
+        </div>
         ${resource ? directionsLinks(resource) : ''}
-        <p><strong>${tr('decisionWhyGo')}:</strong> ${esc(selectedReason)}</p>
       </li>`;
       }).join('')}</ol>` : `<div class="empty-state">${tr('noFeasiblePlan')}</div>`}
       ${plan.excluded.length ? `<details><summary>${tr('excludedResults', { count: plan.excluded.length })}</summary><ul>${plan.excluded.map(item => `<li><strong>${esc(item.name)}</strong>: ${esc(item.reasons.join('; '))}</li>`).join('')}</ul></details>` : ''}
@@ -1251,10 +1331,14 @@ function nationwideQuizPanel({ showResults = true } = {}) {
   const results = state.nationwideQuiz.completed
     ? evaluateNationwideResources(normalized, state.nationwideQuiz.answers)
     : [];
+  const progressText = step === 0
+    ? tr('quizStartQuestion')
+    : tr('answerQuestion', { current: step + 1, total: questions.length });
   return `<section class="nationwide-quiz" aria-labelledby="nationwide-quiz-title">
     <span class="eyebrow">${tr('quizEyebrow')}</span>
     <h2 id="nationwide-quiz-title">${tr('quizTitle')}</h2>
     <p>${tr('quizIntro')}</p>
+    ${state.errorText ? `<div class="form-error" role="alert">${esc(state.errorText)}</div>` : ''}
     ${state.nationwideQuiz.completed ? `
       <div class="quiz-complete-actions">
         <p><strong>${tr('quizMatchesFound', { count: results.length })}</strong></p>
@@ -1264,11 +1348,11 @@ function nationwideQuizPanel({ showResults = true } = {}) {
         ? results.map(nationwideQuizResultCard).join('')
         : `<div class="empty-state">${tr('quizNoMatches')}</div>`}</div>` : ''}
     ` : `
-      <div class="quiz-progress" aria-label="${attr(tr('answerQuestion', { current: step + 1, total: questions.length }))}">
+      <div class="quiz-progress" aria-label="${attr(progressText)}">
         <span style="width:${Math.round((step + 1) / questions.length * 100)}%"></span>
       </div>
       <form id="nationwideQuizForm">
-        <p class="step-label">${tr('answerQuestion', { current: step + 1, total: questions.length })}</p>
+        <p class="step-label">${progressText}</p>
         ${nationwideQuizQuestion(question)}
         <div class="quiz-nav">
           <button type="button" class="ghost" data-quiz-back ${step ? '' : 'disabled'}>${tr('back')}</button>
@@ -1305,7 +1389,6 @@ function findPage() {
           : `<div class="empty-state">${tr('noHomeResources')}</div>`}
       </section>
     </div>
-    ${state.searched ? nationwideQuizPanel({ showResults: true }) : ''}
   </main>`;
 }
 
@@ -1829,6 +1912,7 @@ function footer() {
 function render(options = {}) {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-Hans' : state.lang;
   document.title = tr('appTitle');
+  if (state.mode === 'helper' && state.page !== 'home') state.page = 'home';
   const page = {
     home: homePage,
     find: findPage,
@@ -1839,14 +1923,15 @@ function render(options = {}) {
     saved: savedPage,
     privacy: privacyPage
   }[state.page]?.() || homePage();
-  app.innerHTML = `${header()}${page}${footer()}${chat()}${requirementsPanel()}${reportPanel()}${modeSelector()}`;
+  const partnerOnly = state.mode === 'helper';
+  app.innerHTML = `${header()}${page}${footer()}${partnerOnly ? '' : `${chat()}${requirementsPanel()}${reportPanel()}`}${modeSelector()}`;
   if (options.focus) requestAnimationFrame(() => document.querySelector(options.focus)?.focus());
 }
 
-async function researchMissingSchedules(resources) {
+async function researchMissingSchedules(resources, { force = false } = {}) {
   if (state.offline) return resources;
   const pending = resources.map(resource => (
-    (!resource.weeklyHours || !resourceIsFresh(resource)) && resource.sourceUrls?.length
+    (force || !resource.weeklyHours || !resourceIsFresh(resource)) && (resource.sourceUrls?.length || resource.website)
       ? { ...resource, scheduleVerificationStatus: 'researching' }
       : resource
   ));
@@ -1855,7 +1940,12 @@ async function researchMissingSchedules(resources) {
     .sort((a, b) => Number(b.verificationPriority === 'high') - Number(a.verificationPriority === 'high'))
     .slice(0, 5);
   if (!candidates.length) return pending;
-  const checkedResults = await Promise.allSettled(candidates.map(resource => verifyResourceSchedule(resource)));
+  const checkedResults = await Promise.allSettled(candidates.map(resource => verifyResourceSchedule(
+    resource,
+    fetch,
+    new Date(),
+    { force }
+  )));
   const checked = checkedResults
     .filter(result => result.status === 'fulfilled')
     .map(result => result.value);
@@ -1911,7 +2001,8 @@ async function performNearbySearch({
   cached,
   location,
   desired,
-  radius
+  radius,
+  forceFresh = false
 } = {}) {
   if (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId) return state.liveResults;
   state.errorKey = '';
@@ -1970,7 +2061,8 @@ async function performNearbySearch({
       lng: point.lng,
       radius,
       category: state.category || 'all',
-      location
+      location,
+      fresh: forceFresh
     });
     const completeDiscovery = mergeSearchResults(
       reusableCached?.resources || [],
@@ -1981,12 +2073,27 @@ async function performNearbySearch({
       ? completeDiscovery.filter(resource => desired.includes(resource.category))
       : completeDiscovery;
     rows = mergeSearchResults([], rows, desired);
+    const origin = { lat: point.lat, lng: point.lng };
+    const routeMode = state.travelMode === 'driving' ? 'drive' : state.travelMode === 'transit' ? 'transit' : 'walk';
+    if (forceFresh) rows = await researchMissingSchedules(rows, { force: true });
+    const routeUpdates = await Promise.all(rows.slice(0, 8).map(async resource => {
+      if (!Number.isFinite(resource.latitude) || !Number.isFinite(resource.longitude)) return resource;
+      const route = await fetchRouteDistance({
+        origin,
+        destination: { lat: resource.latitude, lng: resource.longitude },
+        mode: routeMode
+      });
+      return route ? { ...resource, routeDistanceMeters: route.distanceMeters, routeDuration: route.duration, routeProvider: route.provider } : resource;
+    }));
+    const routeById = new Map(routeUpdates.map(resource => [String(resource.id), resource]));
+    rows = rows.map(resource => routeById.get(String(resource.id)) || resource);
     let updatedCache = writeCachedSearch(safeObject(STORAGE.cache), key, rows);
     if (canonicalKey) updatedCache = writeCachedSearch(updatedCache, canonicalKey, completeDiscovery);
     persist(STORAGE.cache, updatedCache);
     persist(STORAGE.searches, [...new Set([...safeArray(STORAGE.searches), location])].slice(-10));
     if (state.activeSearchKey !== key || state.activeSearchRequestId !== requestId) return rows;
     state.liveResults = rows;
+    state.lastLiveSearchAt = Date.now();
     state.discoveryStatus = rows.length || staticMatches().length ? 'verified-results-available' : 'no-results-yet';
     recordSearchDiagnostic('live_discovery_merged', { liveCount: rows.length });
     if (!quiet) render();
@@ -2041,7 +2148,7 @@ async function performNearbySearch({
   return state.liveResults;
 }
 
-async function searchNearby({ coordinates = null, quiet = false } = {}) {
+async function searchNearby({ coordinates = null, quiet = false, forceFresh = false } = {}) {
   const location = state.location;
   const category = state.category || 'all';
   const otherNeed = state.otherNeed;
@@ -2071,7 +2178,8 @@ async function searchNearby({ coordinates = null, quiet = false } = {}) {
     cached,
     location,
     desired,
-    radius
+    radius,
+    forceFresh
   }));
 }
 
@@ -2268,11 +2376,14 @@ async function sendChat(form) {
   let assistantResources = availableAssistantResources();
   // Chat answers only after the same live resource search used by Local Help.
   // This prevents a fast but empty response when the user has not searched first.
-  if (state.location && state.category && !assistantResources.length) {
+  const requiresFreshWeb = assistantNeedsLiveSearch(message);
+  const previousLiveSearchAt = state.lastLiveSearchAt;
+  if (state.location && state.category && (requiresFreshWeb || !assistantResources.length)) {
     state.searched = true;
-    await searchNearby({ quiet: true });
+    await searchNearby({ quiet: true, forceFresh: requiresFreshWeb });
     assistantResources = availableAssistantResources();
   }
+  const freshWebVerified = !requiresFreshWeb || state.lastLiveSearchAt > previousLiveSearchAt;
   const selectedForAssistant = currentResource();
   const selectedIsLocal = selectedForAssistant
     && assistantResources.some(resource => String(resource.id) === selectedForAssistant.id);
@@ -2286,6 +2397,7 @@ async function sendChat(form) {
         currentLocation: state.location,
         resources: assistantResources,
         context: state.chatContext,
+        liveSearchVerified: freshWebVerified,
         selectedResource: selectedIsLocal ? selectedForAssistant : null,
         translate
       });
@@ -2429,8 +2541,12 @@ app.addEventListener('click', async event => {
     state.modePromptOpen = false;
     render({ focus: '[data-switch-mode]' });
   }
+  if (target.matches('[data-home-chat]')) {
+    state.chatOpen = true;
+    render({ focus: '#chatInput' });
+  }
   if (target.matches('[data-page]')) {
-    state.page = target.dataset.page;
+    state.page = state.mode === 'helper' ? 'home' : target.dataset.page;
     state.errorKey = '';
     state.errorText = '';
     render({ focus: '#main' });

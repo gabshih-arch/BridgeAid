@@ -6,6 +6,7 @@ import {
   buildOverpassQuery,
   normalizeOsmElement
 } from './js/services/location-service.js';
+import { verifyResourceSchedule } from './js/services/schedule-verification-service.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 try {
@@ -167,6 +168,24 @@ function googleCategoryQuery(category) {
   }[category] || 'community assistance nonprofit';
 }
 
+const GOOGLE_DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+function googleWeeklyHours(periods = []) {
+  const weekly = Object.fromEntries(GOOGLE_DAYS.map(day => [day, []]));
+  for (const period of periods) {
+    const open = period?.open;
+    if (!open || !Number.isInteger(open.day)) continue;
+    const close = period.close;
+    weekly[GOOGLE_DAYS[open.day]].push({
+      open: `${String(open.hour || 0).padStart(2, '0')}:${String(open.minute || 0).padStart(2, '0')}`,
+      close: close
+        ? `${String(close.hour || 0).padStart(2, '0')}:${String(close.minute || 0).padStart(2, '0')}`
+        : '24:00'
+    });
+  }
+  return periods.length ? weekly : null;
+}
+
 async function googleResources(lat, lng, radius, category, locationLabel) {
   const apiKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
   if (!apiKey) return [];
@@ -183,6 +202,9 @@ async function googleResources(lat, lng, radius, category, locationLabel) {
         'places.nationalPhoneNumber',
         'places.websiteUri',
         'places.googleMapsUri',
+        'places.businessStatus',
+        'places.timeZone',
+        'places.currentOpeningHours',
         'places.regularOpeningHours'
       ].join(',')
     },
@@ -197,6 +219,7 @@ async function googleResources(lat, lng, radius, category, locationLabel) {
       }
     })
   }, 15000);
+  const checkedAt = new Date().toISOString();
   return (data.places || []).map(place => ({
     id: `google-${place.id}`,
     name: place.displayName?.text || 'Community resource',
@@ -209,13 +232,23 @@ async function googleResources(lat, lng, radius, category, locationLabel) {
     phone: place.nationalPhoneNumber || '',
     website: place.websiteUri || place.googleMapsUri || '',
     googleMapsUrl: place.googleMapsUri || '',
-    weeklyHours: {},
-    hours: (place.regularOpeningHours?.weekdayDescriptions || []).join('; '),
+    weeklyHours: googleWeeklyHours(place.currentOpeningHours?.periods || place.regularOpeningHours?.periods || []),
+    hours: (place.currentOpeningHours?.weekdayDescriptions || place.regularOpeningHours?.weekdayDescriptions || []).join('; '),
+    providerOpenNow: typeof place.currentOpeningHours?.openNow === 'boolean'
+      ? place.currentOpeningHours.openNow
+      : null,
+    nextOpenTime: place.currentOpeningHours?.nextOpenTime || '',
+    nextCloseTime: place.currentOpeningHours?.nextCloseTime || '',
+    timeZone: place.timeZone?.id || place.timeZone || '',
+    temporaryClosure: place.businessStatus === 'CLOSED_TEMPORARILY',
     source: 'Google Places',
     sourceUrls: [place.googleMapsUri].filter(Boolean),
-    availabilityStatus: place.regularOpeningHours ? 'Schedule published' : 'Schedule uncertain',
-    verificationStatus: 'Provider listing — confirm with organization',
-    dateDiscovered: new Date().toISOString(),
+    availabilityStatus: place.currentOpeningHours ? 'Current schedule published' : 'Schedule uncertain',
+    verificationStatus: 'Live Google Places listing — confirm with organization',
+    scheduleVerificationStatus: place.currentOpeningHours ? 'live_provider_check' : 'hours_not_listed',
+    scheduleLastVerified: checkedAt,
+    hoursLastVerified: checkedAt,
+    dateDiscovered: checkedAt,
     verificationPeriodDays: 1,
     confidence: 0.72
   }));
@@ -230,18 +263,21 @@ async function resourceSearch(url) {
   const radius = Math.min(25, Math.max(1, Number(url.searchParams.get('radius')) || 5));
   const category = String(url.searchParams.get('category') || 'all');
   const locationLabel = String(url.searchParams.get('location') || `${lat},${lng}`);
+  const forceFresh = url.searchParams.get('fresh') === '1';
   if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng)) throw new Error('Invalid coordinates');
   const areaKey = `resources:${lat.toFixed(4)}:${lng.toFixed(4)}:${radius}:all`;
   const savedArea = cached(areaKey);
-  let osm = savedArea?.resources || [];
+  const usableSavedArea = forceFresh ? null : savedArea;
+  let osm = usableSavedArea?.resources || [];
   if (!osm.length) {
     osm = await overpassResources(lat, lng, radius);
     remember(areaKey, { resources: osm, providers: ['OpenStreetMap'] });
   }
   const googleKey = `google:${lat.toFixed(4)}:${lng.toFixed(4)}:${radius}:${category}`;
   const savedGoogle = cached(googleKey);
-  let google = savedGoogle?.resources || [];
-  if (!savedGoogle && process.env.GOOGLE_MAPS_API_KEY?.trim()) {
+  const usableSavedGoogle = forceFresh ? null : savedGoogle;
+  let google = usableSavedGoogle?.resources || [];
+  if (!usableSavedGoogle && process.env.GOOGLE_MAPS_API_KEY?.trim()) {
     google = await googleResources(lat, lng, radius, category, locationLabel).catch(() => []);
     remember(googleKey, { resources: google });
   }
@@ -253,7 +289,68 @@ async function resourceSearch(url) {
       ...(osm.length ? ['OpenStreetMap'] : []),
       ...(google.length ? ['Google Places'] : [])
     ],
-    cached: Boolean(savedArea)
+    cached: Boolean(usableSavedArea),
+    liveCheckedAt: new Date().toISOString(),
+    hoursProvider: google.length ? 'Google Places currentOpeningHours' : 'OpenStreetMap published opening_hours'
+  };
+}
+
+async function routeDistance(url) {
+  const apiKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
+  if (!apiKey) throw new Error('Google Routes API is not configured');
+  const values = ['originLat', 'originLng', 'destinationLat', 'destinationLng']
+    .map(name => Number(url.searchParams.get(name)));
+  if (!values.every(Number.isFinite)) throw new Error('Valid route coordinates are required');
+  const mode = String(url.searchParams.get('mode') || 'WALK').toUpperCase();
+  const travelMode = ['DRIVE', 'WALK', 'BICYCLE', 'TRANSIT'].includes(mode) ? mode : 'WALK';
+  const [originLat, originLng, destinationLat, destinationLng] = values;
+  const data = await fetchJson('https://routes.googleapis.com/directions/v2:computeRoutes', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': apiKey,
+      'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration'
+    },
+    body: JSON.stringify({
+      origin: { location: { latLng: { latitude: originLat, longitude: originLng } } },
+      destination: { location: { latLng: { latitude: destinationLat, longitude: destinationLng } } },
+      travelMode,
+      languageCode: 'en-US',
+      units: 'METRIC'
+    })
+  }, 15000);
+  const route = data.routes?.[0];
+  if (!route?.distanceMeters) throw new Error('No route was returned');
+  return { distanceMeters: route.distanceMeters, duration: route.duration || '', provider: 'Google Routes', checkedAt: new Date().toISOString() };
+}
+
+function publicVerificationUrl(value) {
+  const target = new URL(value);
+  if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Only public web sources can be checked');
+  const host = target.hostname.toLowerCase();
+  if (host === 'localhost' || host === '0.0.0.0' || host === '::1'
+    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
+    || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+    throw new Error('Private network sources are not allowed');
+  }
+  return target.href;
+}
+
+async function verifyHours(url) {
+  const target = publicVerificationUrl(String(url.searchParams.get('url') || ''));
+  const checked = await verifyResourceSchedule({
+    id: `live-${target}`,
+    name: 'Live source check',
+    sourceUrls: [target]
+  }, fetch, new Date(), { force: true, skipLocal: true });
+  return {
+    hours: checked.hours || '',
+    weeklyHours: checked.weeklyHours || null,
+    scheduleVerificationStatus: checked.scheduleVerificationStatus,
+    scheduleSourceUrl: checked.scheduleSourceUrl || target,
+    scheduleLastVerified: checked.scheduleLastVerified,
+    hoursLastVerified: checked.hoursLastVerified || '',
+    scheduleVerificationAttempts: checked.scheduleVerificationAttempts || []
   };
 }
 
@@ -296,6 +393,14 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/api/resources') {
       json(response, 200, await resourceSearch(url));
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/api/route') {
+      json(response, 200, await routeDistance(url));
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/api/verify-hours') {
+      json(response, 200, await verifyHours(url));
       return;
     }
     await serveStatic(url, response);

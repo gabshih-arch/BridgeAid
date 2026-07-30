@@ -4,35 +4,84 @@ import { localProgramForResource } from './local-eligibility-service.js?v=12';
 import { resourceScheduleState } from './schedule-service.js';
 
 const CATEGORY_TERMS = {
-  food: ['food', 'meal', 'pantry', 'hungry', 'comida', 'alimentos', 'hambre', '食物', '食品', '吃饭', '饿'],
-  shelter: ['shelter', 'housing', 'sleep', 'refugio', 'alojamiento', 'vivienda', '住宿', '住所', '住房'],
+  food: ['food', 'meal', 'pantry', 'food bank', 'groceries', 'hungry', 'free lunch', 'free dinner', 'something to eat', 'comida', 'alimentos', 'despensa', 'banco de alimentos', 'hambre', 'tengo hambre', '食物', '食品', '食物银行', '免费餐', '吃饭', '饿', '没饭吃'],
+  shelter: ['shelter', 'housing', 'sleep', 'rent', 'eviction', 'homeless', 'place to stay', 'refugio', 'alojamiento', 'vivienda', 'alquiler', 'desalojo', 'sin hogar', '住宿', '住所', '住房', '房租', '无家可归', '没地方住'],
   safe: ['safe place', 'domestic violence', 'abuse', 'lugar seguro', 'violencia', '安全场所', '家暴'],
-  health: ['health', 'clinic', 'doctor', 'medical', 'salud', 'clínica', 'médico', 'médica', 'atención médica', '医疗', '诊所', '医生'],
+  health: ['health', 'clinic', 'doctor', 'medical', 'medicine', 'prescription', 'hospital', 'salud', 'clínica', 'médico', 'médica', 'medicina', 'receta', 'atención médica', '医疗', '诊所', '医生', '药', '处方', '看病'],
   mental: ['mental', 'counseling', 'therapy', 'salud mental', 'terapia', '心理', '咨询'],
   hygiene: ['shower', 'laundry', 'hygiene', 'ducha', 'lavandería', '淋浴', '洗衣'],
   transport: ['bus', 'ride', 'transport', 'autobús', 'transporte', '公交', '交通'],
-  benefits: ['benefits', 'snap', 'medicaid', 'beneficios', '福利', '补助'],
+  benefits: ['benefits', 'snap', 'ebt', 'medicaid', 'cash assistance', 'utility help', 'bills', 'electric bill', 'low income', 'no money', 'beneficios', 'cupones', 'facturas', 'ingresos bajos', 'sin dinero', '福利', '补助', '医保', '粮食券', '水电费', '低收入', '没钱'],
   jobs: ['job', 'work', 'employment', 'empleo', 'trabajo', '工作', '就业'],
   education: ['school', 'college', 'student', 'scholarship', 'education', 'escuela', 'universidad', 'estudiante', 'beca', '教育', '学校', '大学', '奖学金'],
   family: ['childcare', 'child care', 'family', 'daycare', 'familia', 'guardería', '家庭', '托儿', '儿童'],
   disability: ['disability', 'disabled', 'ssi', 'ssdi', 'discapacidad', '残障', '残疾'],
   veteran: ['veteran', 'military', 'veterano', 'militar', '退伍军人', '军人'],
   internet: ['internet', 'wifi', 'computer', 'phone service', 'computadora', 'teléfono', '网络', '电脑', '电话服务'],
-  legal: ['legal', 'lawyer', 'immigration', 'visa', 'citizenship', 'abogado', 'inmigración', '法律', '律师', '移民', '签证']
+  legal: ['legal', 'lawyer', 'attorney', 'immigration', 'visa', 'citizenship', 'deportation', 'asylum', 'court', 'abogado', 'inmigración', 'ciudadanía', 'tribunal', '法律', '律师', '移民', '签证', '庇护', '公民', '法院']
 };
 
+function normalizedText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
 export function assistantIntent(message) {
-  const value = String(message || '').toLowerCase();
-  if (/eligible|eligibility|qualif|income|elegib|requisito|资格|符合/.test(value)) return 'eligibility';
-  if (/apply|application|register|registration|form|solicitar|inscrib|申请|登记|表格/.test(value)) return 'registration';
-  if (/hour|open|close|today|tomorrow|when|horario|abiert|cerrad|时间|营业|开放/.test(value)) return 'hours';
-  if (/address|where|direction|walk|dirección|dónde|caminar|地址|哪里|路线|步行/.test(value)) return 'location';
+  const value = normalizedText(message);
+  if (/phone|call|contact|email|number|numero|telefono|contactar|llamar|telefono|电话|联系|邮箱|号码/.test(value)) return 'contact';
+  if (/which (?:one|is)|best|closest|nearer|compare|recommend|good option|mejor|mas cerca|compar|recomiend|哪个|最好|最近|比较|推荐|合适/.test(value)) return 'compare';
+  if (/eligible|eligibility|qualif|income|access|can i (?:use|get|receive)|accepting|walk.?in|elegib|requisito|puedo (?:acceder|recibir)|资格|符合|可以.*(?:使用|获得|去|申请)|能否|能不能/.test(value)) return 'eligibility';
+  if (/apply|application|register|registration|sign up|form|document|how (?:can|do) i get|solicitar|inscrib|registr|documento|como (?:puedo|hago)|申请|登记|表格|材料|证件|怎么办理|如何获得/.test(value)) return 'registration';
+  if (/hour|open|close|today|tonight|tomorrow|weekend|when|horario|abiert|cerrad|hoy|manana|时间|营业|开放|今天|明天|周末/.test(value)) return 'hours';
+  if (/address|where|direction|route|walk|drive|transit|direccion|donde|caminar|地址|哪里|路线|步行|开车|公交/.test(value)) return 'location';
   return 'resources';
 }
 
+export function assistantNeedsLiveSearch(message) {
+  const value = normalizedText(message);
+  return /open now|open today|available now|today|tonight|right now|currently open|walk.?in|same day|abierto ahora|abierto hoy|disponible hoy|ahora mismo|今天|现在|今晚|目前开|正在营业|当天|无需预约/.test(value);
+}
+
 export function assistantCategory(message) {
-  const value = String(message || '').toLowerCase();
-  return Object.entries(CATEGORY_TERMS).find(([, terms]) => terms.some(term => value.includes(term)))?.[0] || '';
+  const value = normalizedText(message);
+  const direct = Object.entries(CATEGORY_TERMS)
+    .find(([, terms]) => terms.some(term => value.includes(normalizedText(term))))?.[0];
+  if (direct) return direct;
+  const tokens = value.split(/[^a-z0-9]+/).filter(token => token.length >= 4);
+  return Object.entries(CATEGORY_TERMS).find(([, terms]) => terms.some(term => {
+    const normalized = normalizedText(term);
+    return !normalized.includes(' ')
+      && normalized.length >= 4
+      && tokens.some(token => editDistanceAtMostOne(token, normalized));
+  }))?.[0] || '';
+}
+
+function editDistanceAtMostOne(left, right) {
+  if (left === right) return true;
+  if (Math.abs(left.length - right.length) > 1) return false;
+  if (left.length === right.length) {
+    const different = [...left].map((character, index) => character === right[index] ? -1 : index).filter(index => index >= 0);
+    if (different.length === 2
+      && different[1] === different[0] + 1
+      && left[different[0]] === right[different[1]]
+      && left[different[1]] === right[different[0]]) return true;
+  }
+  let mismatches = 0;
+  for (let i = 0, j = 0; i < left.length && j < right.length;) {
+    if (left[i] === right[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    mismatches += 1;
+    if (mismatches > 1) return false;
+    if (left.length > right.length) i += 1;
+    else if (right.length > left.length) j += 1;
+    else {
+      i += 1;
+      j += 1;
+    }
+  }
+  return true;
 }
 
 export function locationFromMessage(message) {
@@ -47,12 +96,56 @@ export function locationFromMessage(message) {
   return chinese?.[1]?.trim() || '';
 }
 
-function usefulResources(resources, category, language) {
+function referencedResource(message, resources, context) {
+  const value = normalizedText(message);
+  const byId = new Map(resources.map(resource => [String(resource.id), resource]));
+  const named = resources.find(resource => {
+    const name = normalizedText(resource.name);
+    return name.length >= 4 && value.includes(name);
+  });
+  if (named) return named;
+
+  const ordinal = /\b(?:first|1st|primero|primera)\b|第一个|第一家/.test(value) ? 0
+    : /\b(?:second|2nd|segundo|segunda)\b|第二个|第二家/.test(value) ? 1
+      : /\b(?:third|3rd|tercero|tercera)\b|第三个|第三家/.test(value) ? 2
+        : -1;
+  if (ordinal >= 0) {
+    const id = context.recommendationIds?.[ordinal];
+    if (id && byId.has(String(id))) return byId.get(String(id));
+  }
+  if (/\b(?:it|that one|this one|ese|esa|este|esta)\b|这个|那个|它/.test(value)) {
+    return byId.get(String(context.resourceId || '')) || null;
+  }
+  return null;
+}
+
+function usefulResources(resources, category, language, { prioritizeOpen = false } = {}) {
   const normalized = resources.map(resource => normalizeResource(resource, language));
   const matches = category
     ? normalized.filter(resource => resource.category === category || resource.services.includes(category) || resource.category === 'all')
     : normalized;
-  return rankResources(matches, { categories: category ? [category] : [] }).slice(0, 3);
+  const ranked = rankResources(matches, { categories: category ? [category] : [] });
+  return ranked.sort((left, right) => {
+    const leftSchedule = resourceScheduleState(left);
+    const rightSchedule = resourceScheduleState(right);
+    const practicalScore = resource => (
+      Number(Boolean(resource.phone || resource.officialWebsite || resource.website)) * 8
+      + Number(resource.localEligibilityVerified) * 6
+      + Number(resource.address) * 4
+      + (Number.isFinite(resource.distance) ? Math.max(0, 10 - resource.distance) : 0)
+    );
+    return (prioritizeOpen ? Number(rightSchedule.openNow) - Number(leftSchedule.openNow) : 0)
+      || (prioritizeOpen ? Number(rightSchedule.availableToday) - Number(leftSchedule.availableToday) : 0)
+      || practicalScore(right) - practicalScore(left)
+      || (leftSchedule.minutesUntilOpen ?? Number.POSITIVE_INFINITY)
+        - (rightSchedule.minutesUntilOpen ?? Number.POSITIVE_INFINITY);
+  }).slice(0, 3);
+}
+
+function hasCurrentPublishedHours(resource) {
+  return resource.onlineAlwaysAvailable === true
+    || typeof resource.providerOpenNow === 'boolean'
+    || ['live_provider_check', 'verified_from_official_source'].includes(resource.scheduleVerificationStatus);
 }
 
 export function answerGroundedAssistant({
@@ -62,16 +155,23 @@ export function answerGroundedAssistant({
   currentLocation = '',
   resources = [],
   context = {},
+  liveSearchVerified = true,
   selectedResource = null,
   translate
 }) {
   const requested = requestedLanguage(message);
   const language = requested || detectMessageLanguage(message, context.language || selectedLanguage) || context.language || selectedLanguage;
   const intent = assistantIntent(message);
-  const category = assistantCategory(message) || context.category || '';
+  const timeSensitive = assistantNeedsLiveSearch(message);
+  const mentionedResource = referencedResource(message, resources, context);
+  const category = assistantCategory(message) || mentionedResource?.category || context.category || '';
   const location = locationFromMessage(message) || currentLocation || context.location || '';
   const tr = (key, variables) => translate(language, key, variables);
   const nextContext = { ...context, category, location, intent, language };
+
+  if (timeSensitive && !liveSearchVerified) {
+    return { language, context: nextContext, text: tr('assistantLiveVerificationUnavailable'), recommendations: [] };
+  }
 
   if (requested && !assistantCategory(message) && intent === 'resources') {
     return { language, context: nextContext, text: tr('chatLanguageChanged'), recommendations: [] };
@@ -79,11 +179,25 @@ export function answerGroundedAssistant({
   if (!location) return { language, context: nextContext, text: tr('assistantNeedLocation'), recommendations: [], followUp: 'location' };
   if (!category && intent === 'resources') return { language, context: nextContext, text: tr('assistantNeedNeed'), recommendations: [], followUp: 'need' };
 
-  const recommended = usefulResources(resources, category, language);
-  const chosen = selectedResource ? normalizeResource(selectedResource, language) : recommended[0];
+  const recommended = usefulResources(resources, category, language, { prioritizeOpen: timeSensitive });
+  const chosenSource = mentionedResource || selectedResource || recommended[0];
+  const chosen = chosenSource ? normalizeResource(chosenSource, language) : null;
   if (!chosen) return { language, context: nextContext, text: tr('assistantNoVerified'), recommendations: [] };
+  nextContext.resourceId = chosen.id;
+  nextContext.recommendationIds = recommended.map(resource => resource.id);
 
   if (intent === 'hours') {
+    if (timeSensitive) {
+      const open = recommended.filter(resource => hasCurrentPublishedHours(resource) && resourceScheduleState(resource).openNow);
+      return {
+        language,
+        context: nextContext,
+        text: open.length
+          ? tr('assistantOpenNowFound', { count: open.length, location })
+          : tr('assistantNoOpenNowVerified', { location }),
+        recommendations: open.length ? open : recommended
+      };
+    }
     const schedule = resourceScheduleState(chosen);
     return {
       language,
@@ -126,6 +240,35 @@ export function answerGroundedAssistant({
         ? tr('assistantLocationKnown', { program: chosen.name, address: chosen.address })
         : tr('addressUnavailable'),
       recommendations: [chosen]
+    };
+  }
+  if (intent === 'contact') {
+    return {
+      language,
+      context: nextContext,
+      text: chosen.phone
+        ? tr('assistantContactKnown', { program: chosen.name, phone: chosen.phone })
+        : tr('assistantContactUnknown', { program: chosen.name }),
+      recommendations: [chosen]
+    };
+  }
+  if (intent === 'compare') {
+    return {
+      language,
+      context: nextContext,
+      text: tr('assistantCompare', { count: recommended.length, location }),
+      recommendations: recommended
+    };
+  }
+  if (timeSensitive) {
+    const open = recommended.filter(resource => hasCurrentPublishedHours(resource) && resourceScheduleState(resource).openNow);
+    return {
+      language,
+      context: nextContext,
+      text: open.length
+        ? tr('assistantOpenNowFound', { count: open.length, location })
+        : tr('assistantNoOpenNowVerified', { location }),
+      recommendations: open.length ? open : recommended
     };
   }
   return {

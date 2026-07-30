@@ -247,10 +247,11 @@ export async function fetchNearbyResources({
   radius = 5,
   category = 'all',
   location = '',
+  fresh = false,
   fetcher = fetch
 }) {
   const localSearchUrl = localApiUrl(
-    `/api/resources?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&radius=${encodeURIComponent(radius)}&category=${encodeURIComponent(category)}&location=${encodeURIComponent(location)}`
+    `/api/resources?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&radius=${encodeURIComponent(radius)}&category=${encodeURIComponent(category)}&location=${encodeURIComponent(location)}${fresh ? '&fresh=1' : ''}`
   );
   if (localSearchUrl && fetcher === globalThis.fetch) {
     try {
@@ -285,6 +286,27 @@ export async function fetchNearbyResources({
     throw failure?.reason || new Error('Live resource search is unavailable.');
   }
   return [...new Map(successful.map(resource => [resource.id, resource])).values()];
+}
+
+export async function fetchRouteDistance({ origin, destination, mode = 'walk', fetcher = fetch }) {
+  if (!origin || !destination) return null;
+  const params = new URLSearchParams({
+    originLat: String(origin.lat),
+    originLng: String(origin.lng),
+    destinationLat: String(destination.lat),
+    destinationLng: String(destination.lng),
+    mode
+  });
+  const url = localApiUrl(`/api/route?${params}`);
+  if (!url) return null;
+  try {
+    const response = await fetcher(url, { signal: timeoutSignal(18000) });
+    if (!response.ok) return null;
+    const result = await response.json();
+    return Number.isFinite(Number(result.distanceMeters)) ? result : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function geocodeResourceAddresses(resources, {

@@ -293,6 +293,16 @@ export function resourceScheduleState(resource, now = new Date()) {
   if (resource.temporaryClosure) {
     return { code: 'temporary_closed', openNow: false, availableToday: false, minutesUntilOpen: null, timeZone };
   }
+  if (typeof resource.providerOpenNow === 'boolean') {
+    return {
+      code: resource.providerOpenNow ? 'open_now' : 'closed',
+      openNow: resource.providerOpenNow,
+      availableToday: resource.providerOpenNow || Boolean(resource.currentOpeningHours || resource.weeklyHours),
+      minutesUntilOpen: null,
+      nextOpenTime: resource.nextOpenTime || '',
+      timeZone
+    };
+  }
   const datedEvents = [
     resource.nextEvent,
     ...(Array.isArray(resource.eventDates) ? resource.eventDates : [])
