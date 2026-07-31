@@ -52,6 +52,7 @@ export function clearPrivateData(storage = globalThis.localStorage) {
     'bridgeaid-partner-profile',
     'bridgeaid-partner-activities',
     'bridgeaid-partner-requests',
+    'bridgeaid-community-help-requests',
     'bridgeaid-resource-cache',
     'bridgeaid-resource-cache-v12',
     'bridgeaid-saved-searches',

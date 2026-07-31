@@ -362,45 +362,51 @@ async function volunteerOrganizationSearch(url) {
   if (!location) throw new Error('Location is required');
   const point = await geocode(location);
   const radiusMiles = Math.min(25, Math.max(5, Number(url.searchParams.get('radius')) || 15));
-  const cacheKey = `volunteer:v2:${point.lat.toFixed(3)}:${point.lng.toFixed(3)}:${radiusMiles}:${category}`;
+  const cacheKey = `volunteer:v3:${point.lat.toFixed(3)}:${point.lng.toFixed(3)}:${radiusMiles}:${category}`;
   const saved = cached(cacheKey);
   if (saved) return { ...saved, cached: true };
   const meters = Math.round(radiusMiles * 1609.344);
-  const query = `[out:json][timeout:12];(nwr(around:${meters},${point.lat},${point.lng})[office=ngo];nwr(around:${meters},${point.lat},${point.lng})[amenity=food_bank];nwr(around:${meters},${point.lat},${point.lng})[amenity=community_centre];nwr(around:${meters},${point.lat},${point.lng})[amenity=social_facility];nwr(around:${meters},${point.lat},${point.lng})[social_facility];);out center tags;`;
+  const query = `[out:json][timeout:12];(nwr(around:${meters},${point.lat},${point.lng})[office=ngo];nwr(around:${meters},${point.lat},${point.lng})[office=charity];nwr(around:${meters},${point.lat},${point.lng})[shop=charity];nwr(around:${meters},${point.lat},${point.lng})[amenity=food_bank];nwr(around:${meters},${point.lat},${point.lng})[amenity=community_centre];nwr(around:${meters},${point.lat},${point.lng})[amenity=social_facility];nwr(around:${meters},${point.lat},${point.lng})[social_facility];);out center tags;`;
   const body = `data=${encodeURIComponent(query)}`;
   const endpoints = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
     'https://overpass.nchc.org.tw/api/interpreter'
   ];
-  const winner = await Promise.any([
-    ...endpoints.map(async endpoint => {
+  const overpassTask = Promise.any(endpoints.map(async endpoint => {
       const payload = await fetchJson(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
         body
       }, 14000);
       if (!Array.isArray(payload.elements) || !payload.elements.length) throw new Error('Invalid volunteer search response');
-      return { elements: payload.elements };
-    }),
-    nominatimVolunteerFallback(location, point, category, radiusMiles).then(organizations => {
-      if (!organizations.length) throw new Error('No fallback volunteer organizations');
-      return { organizations };
-    })
-  ]).catch(() => {
-    throw new Error('Volunteer search providers are unavailable');
-  });
-  if (winner.organizations) {
-    return remember(cacheKey, {
-      location: point.label,
-      organizations: winner.organizations,
-      providers: ['OpenStreetMap place search'],
-      checkedAt: new Date().toISOString()
-    });
-  }
-  const elements = winner.elements;
+      return payload.elements;
+    })).catch(() => []);
+  const providerResults = await Promise.allSettled([
+    overpassTask,
+    nominatimVolunteerFallback(location, point, category, radiusMiles),
+    photonResourceFallback(location, point, category === 'foodBank' ? 'food' : 'family', radiusMiles)
+  ]);
+  const elements = providerResults[0].status === 'fulfilled' ? providerResults[0].value : [];
+  const directOrganizations = providerResults.slice(1)
+    .filter(result => result.status === 'fulfilled')
+    .flatMap(result => result.value)
+    .map(item => ({
+      id: item.id,
+      name: item.name,
+      category: item.category === 'foodBank' || item.category === 'meals'
+        ? item.category
+        : category === 'foodBank' ? 'foodBank' : category === 'meals' ? 'meals' : 'all',
+      address: item.address || '',
+      email: item.email || '',
+      phone: item.phone || '',
+      website: item.website || '',
+      description: item.description || '',
+      distance: item.distance,
+      sourceUrl: item.sourceUrl || item.sourceUrls?.[0] || ''
+    }));
   const seen = new Set();
-  const organizations = elements
+  const overpassOrganizations = elements
     .map(element => {
       const tags = element.tags || {};
       const center = element.center || element;
@@ -426,39 +432,23 @@ async function volunteerOrganizationSearch(url) {
       };
     })
     .filter(item => item.name)
-    .filter(item => category === 'all' || item.category === category)
+    .filter(item => category === 'all' || item.category === category);
+  const organizations = [...overpassOrganizations, ...directOrganizations]
+    .filter(item => item.name)
+    .filter(item => category === 'all' || item.category === category || item.category === 'all')
+    .filter(item => item.distance == null || item.distance <= radiusMiles * 1.35)
     .filter(item => {
-      const key = item.name.toLowerCase();
+      const key = `${item.name}|${item.address}`.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     })
     .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
     .slice(0, 30);
-  const fallbackOrganizations = organizations.length
-    ? []
-    : await Promise.allSettled([
-      nominatimVolunteerFallback(location, point, category, radiusMiles),
-      photonResourceFallback(location, point, category === 'foodBank' ? 'food' : 'family', radiusMiles)
-    ]).then(results => [...new Map(results
-      .filter(result => result.status === 'fulfilled')
-      .flatMap(result => result.value)
-      .map(item => [item.id, {
-        id: item.id,
-        name: item.name,
-        category: category === 'foodBank' ? 'foodBank' : category === 'meals' ? 'meals' : 'all',
-        address: item.address,
-        email: item.email || '',
-        phone: item.phone || '',
-        website: item.website || '',
-        description: item.description || '',
-        distance: item.distance,
-        sourceUrl: item.sourceUrl || item.sourceUrls?.[0] || ''
-      }])).values()].slice(0, 30));
   return remember(cacheKey, {
     location: point.label,
-    organizations: organizations.length ? organizations : fallbackOrganizations,
-    providers: organizations.length ? ['OpenStreetMap'] : ['OpenStreetMap place search'],
+    organizations,
+    providers: ['OpenStreetMap Overpass', 'OpenStreetMap place search', 'Photon place search'],
     checkedAt: new Date().toISOString()
   });
 }

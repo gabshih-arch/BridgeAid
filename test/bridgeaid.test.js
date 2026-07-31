@@ -1652,3 +1652,22 @@ test('resource cards expose category text and Last verified without visible sour
   assert.match(cardFunction, /tr\('lastVerified'\)/);
   assert.doesNotMatch(cardFunction, /sourceUrls|sourceBlock|sourceNumber/);
 });
+
+test('I Need Help requests are persisted and offered to matching Community Partners', async () => {
+  const appSource = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  const storageSource = await readFile(new URL('../js/services/storage.js', import.meta.url), 'utf8');
+  assert.match(appSource, /communityHelpRequests:\s*'bridgeaid-community-help-requests'/);
+  assert.match(appSource, /id="communityHelpRequestForm"/);
+  assert.match(appSource, /\.\.\.state\.communityHelpRequests\.filter\(item => item\.status === 'open'\)/);
+  assert.match(appSource, /item\.id === request\.id \? \{ \.\.\.item, status: 'accepted' \}/);
+  assert.match(storageSource, /bridgeaid-community-help-requests/);
+});
+
+test('volunteer search combines multiple local place providers and uses a new cache generation', async () => {
+  const serverSource = await readFile(new URL('../server.js', import.meta.url), 'utf8');
+  assert.match(serverSource, /volunteer:v3:/);
+  assert.match(serverSource, /Promise\.allSettled\(\[\s*overpassTask,/);
+  assert.match(serverSource, /nominatimVolunteerFallback/);
+  assert.match(serverSource, /photonResourceFallback/);
+  assert.match(serverSource, /OpenStreetMap Overpass.*Photon place search/s);
+});

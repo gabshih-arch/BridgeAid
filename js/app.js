@@ -96,6 +96,7 @@ const STORAGE = {
   partnerProfile: 'bridgeaid-partner-profile',
   partnerActivities: 'bridgeaid-partner-activities',
   partnerRequests: 'bridgeaid-partner-requests',
+  communityHelpRequests: 'bridgeaid-community-help-requests',
   cache: 'bridgeaid-resource-cache-v12',
   searches: 'bridgeaid-saved-searches',
   corrections: 'bridgeaid-correction-queue'
@@ -205,6 +206,7 @@ const state = {
   },
   partnerActivities: safeArray(STORAGE.partnerActivities),
   partnerRequests: safeArray(STORAGE.partnerRequests),
+  communityHelpRequests: safeArray(STORAGE.communityHelpRequests),
   planConstraints: normalizePlanConstraints(),
   decisionPlan: null,
   compareIds: new Set(),
@@ -275,6 +277,10 @@ function persistPartner() {
   persist(STORAGE.partnerProfile, state.partnerProfile);
   persist(STORAGE.partnerActivities, state.partnerActivities);
   persist(STORAGE.partnerRequests, state.partnerRequests);
+}
+
+function persistCommunityRequests() {
+  persist(STORAGE.communityHelpRequests, state.communityHelpRequests);
 }
 
 function captureSearchDraft() {
@@ -513,6 +519,7 @@ function header() {
         ${navButton('partner-log', tr('partnerLogTitle'))}`
     : `${navButton('home', tr('navHome'))}
         ${navButton('find', tr('navFind'))}
+        ${navButton('request-help', tr('navRequestHelp'))}
         ${navButton('decision', tr('navDecision'))}
         ${navButton('nationwide', tr('navNationwide'))}
         ${navButton('saved', `${tr('navSaved')} (${state.saved.size})`)}`;
@@ -863,19 +870,19 @@ function partnerMatches() {
   const accepted = new Set(state.partnerRequests.map(item => item.id));
   const services = new Set(state.partnerProfile.services || []);
   const languages = new Set(state.partnerProfile.languages || []);
-  return COMMUNITY_REQUESTS
+  return [...state.communityHelpRequests.filter(item => item.status === 'open'), ...COMMUNITY_REQUESTS]
     .filter(item => !accepted.has(item.id))
     .filter(item => services.has(item.service))
     .filter(item => !languages.size || languages.has(item.language))
-    .filter(item => state.partnerProfile.availability === 'flexible'
-      || item.availability === state.partnerProfile.availability)
     .sort((a, b) => Number(a.zip !== state.partnerProfile.zip) - Number(b.zip !== state.partnerProfile.zip)
-      || a.distance - b.distance);
+      || Number(!(state.partnerProfile.availability === 'flexible' || a.availability === 'flexible' || a.availability === state.partnerProfile.availability))
+        - Number(!(state.partnerProfile.availability === 'flexible' || b.availability === 'flexible' || b.availability === state.partnerProfile.availability))
+      || (Number.isFinite(a.distance) ? a.distance : 999) - (Number.isFinite(b.distance) ? b.distance : 999));
 }
 
 function partnerRequestCard(request, status = 'matched') {
   return `<article class="partner-request status-${attr(status)}">
-    <div><span class="tag">${partnerServiceLabel(request.service)}</span><small>${esc(request.distance)} mi · ${esc(request.language)}</small></div>
+    <div><span class="tag">${partnerServiceLabel(request.service)}</span><small>${Number.isFinite(request.distance) ? `${esc(request.distance)} mi · ` : ''}${esc(request.location || request.zip)} · ${esc(request.language)}</small></div>
     <h3>${esc(request.title)}</h3>
     <p>${esc(request.detail)}</p>
     ${status === 'matched' ? `<button class="primary" data-partner-accept="${attr(request.id)}">${tr('partnerAccept')}</button>` : ''}
@@ -1064,6 +1071,7 @@ function homePage() {
         <p>${tr('missionIntro')}</p>
         <div class="mission-actions">
           <button class="primary" data-page="find">${tr('navFind')}</button>
+          <button class="secondary" data-page="request-help">${tr('navRequestHelp')}</button>
           <button class="secondary" data-page="nationwide">${tr('navNationwide')}</button>
         </div>
       </div>
@@ -1073,6 +1081,38 @@ function homePage() {
       <button class="mission-card" data-page="find"><span aria-hidden="true">⌖</span><h2>${tr('missionLocalTitle')}</h2><p>${tr('missionLocalText')}</p><small>${tr('openFeature')} →</small></button>
       <button class="mission-card" data-page="nationwide"><span aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><circle cx="16" cy="16" r="11"/><path d="M5 16h22M16 5c4 4 4 18 0 22M16 5c-4 4-4 18 0 22"/></svg></span><h2>${tr('missionQuizTitle')}</h2><p>${tr('missionQuizText')}</p><small>${tr('openNationwide')} →</small></button>
       <button class="mission-card" data-home-chat><span aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><path d="M6 7h17a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H14l-6 4v-4H6a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4Z"/><path class="icon-spark" d="m21 3 1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"/></svg></span><h2>${tr('missionLanguageTitle')}</h2><p>${tr('missionLanguageText')}</p><small>${tr('openAssistant')} →</small></button>
+    </section>
+  </main>`;
+}
+
+function requestHelpPage() {
+  const openRequests = state.communityHelpRequests.filter(item => item.status === 'open');
+  const acceptedRequests = state.communityHelpRequests.filter(item => item.status === 'accepted');
+  return `<main id="main" class="wrap section page">
+    <span class="eyebrow">${tr('requestHelpEyebrow')}</span>
+    <h1>${tr('requestHelpTitle')}</h1>
+    <p class="lead">${tr('requestHelpIntro')}</p>
+    ${statusMessages()}
+    <section class="partner-log request-help-layout">
+      <form id="communityHelpRequestForm" class="partner-form compact">
+        <label><span>${tr('requestService')}</span><select name="service" required>
+          ${PARTNER_SERVICES.map(([value, key]) => `<option value="${value}">${tr(key)}</option>`).join('')}
+        </select></label>
+        <label><span>${tr('requestLocation')}</span><input name="location" value="${attr(state.location || '')}" placeholder="${attr(tr('requestLocationPlaceholder'))}" required></label>
+        <label><span>${tr('requestLanguage')}</span><select name="language" required>
+          <option value="English">English</option><option value="Chinese">中文</option><option value="Spanish">Español</option>
+        </select></label>
+        <label><span>${tr('requestAvailability')}</span><select name="availability" required>
+          <option value="weekday">${tr('partnerWeekday')}</option><option value="evening">${tr('partnerEvening')}</option><option value="weekend">${tr('partnerWeekend')}</option><option value="flexible">${tr('partnerFlexible')}</option>
+        </select></label>
+        <label class="wide"><span>${tr('requestDetails')}</span><textarea name="detail" rows="3" maxlength="240" required placeholder="${attr(tr('requestDetailsPlaceholder'))}"></textarea></label>
+        <p class="privacy-notice wide">${tr('requestPrivacy')}</p>
+        <button class="primary" type="submit">${tr('requestSubmit')}</button>
+      </form>
+      <div>
+        <h2>${tr('requestStatus')}</h2>
+        ${[...acceptedRequests, ...openRequests].length ? `<div class="request-list">${[...acceptedRequests, ...openRequests].map(item => `<article class="partner-request"><span class="tag">${tr(item.status === 'accepted' ? 'requestAccepted' : 'requestWaiting')}</span><h3>${partnerServiceLabel(item.service)}</h3><p>${esc(item.detail)}</p><small>${esc(item.location)} · ${esc(item.language)}</small></article>`).join('')}</div>` : `<p class="empty-state">${tr('requestNone')}</p>`}
+      </div>
     </section>
   </main>`;
 }
@@ -2148,6 +2188,7 @@ function render(options = {}) {
     'partner-active': partnerActivePage,
     'partner-log': partnerLogPage,
     find: findPage,
+    'request-help': requestHelpPage,
     decision: decisionPage,
     nationwide: nationwidePage,
     eligibility: eligibilityPage,
@@ -2796,6 +2837,28 @@ function addPartnerActivity(form) {
   render({ focus: '#main' });
 }
 
+function submitCommunityHelpRequest(form) {
+  const data = new FormData(form);
+  const location = String(data.get('location') || '').trim();
+  const zip = location.match(/\b\d{5}\b/)?.[0] || location;
+  state.communityHelpRequests.unshift({
+    id: `community-request-${Date.now()}`,
+    service: String(data.get('service') || ''),
+    location,
+    zip,
+    language: String(data.get('language') || 'English'),
+    availability: String(data.get('availability') || 'flexible'),
+    title: partnerServiceLabel(String(data.get('service') || '')),
+    detail: String(data.get('detail') || '').trim(),
+    distance: null,
+    status: 'open',
+    createdAt: new Date().toISOString()
+  });
+  state.noticeKey = 'requestSubmitted';
+  persistCommunityRequests();
+  render({ focus: '#main' });
+}
+
 function sendPartnerMessage(form) {
   const id = form.dataset.requestId;
   const message = String(new FormData(form).get('message') || '').trim();
@@ -2843,6 +2906,7 @@ app.addEventListener('submit', event => {
   if (event.target.matches('#partnerRegisterForm')) registerPartner(event.target);
   if (event.target.matches('#partnerActivityForm')) addPartnerActivity(event.target);
   if (event.target.matches('#partnerVolunteerSearchForm')) searchPartnerVolunteers(event.target);
+  if (event.target.matches('#communityHelpRequestForm')) submitCommunityHelpRequest(event.target);
   if (event.target.matches('.partner-message-form')) sendPartnerMessage(event.target);
 });
 
@@ -2874,8 +2938,12 @@ app.addEventListener('click', async event => {
     render({ focus: '#main' });
   }
   if (target.matches('[data-partner-accept]')) {
-    const request = COMMUNITY_REQUESTS.find(item => item.id === target.dataset.partnerAccept);
-    if (request) state.partnerRequests.push({ ...request, status: 'active', acceptedAt: new Date().toISOString(), messages: [] });
+    const request = [...state.communityHelpRequests, ...COMMUNITY_REQUESTS].find(item => item.id === target.dataset.partnerAccept);
+    if (request) {
+      state.partnerRequests.push({ ...request, status: 'active', acceptedAt: new Date().toISOString(), messages: [] });
+      state.communityHelpRequests = state.communityHelpRequests.map(item => item.id === request.id ? { ...item, status: 'accepted' } : item);
+      persistCommunityRequests();
+    }
     persistPartner();
     render({ focus: '#main' });
   }

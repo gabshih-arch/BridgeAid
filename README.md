@@ -125,11 +125,12 @@ OpenStreetMap data is community-maintained and explicitly labeled for confirmati
 
 ### Optional Google Places cross-check
 
-BridgeAid only calls the approved Google Places API (New) when
-`<meta name="google-places-api-key">` in `index.html` has a non-empty key. The
-cross-check may fill missing coordinates or hours, but official provider data
-remains authoritative and disagreements are shown as conflicts. Leave the meta
-value empty to disable Places requests.
+BridgeAid calls Google only from `server.js` when `.env` contains a non-empty
+`GOOGLE_MAPS_API_KEY`. The key is never included in `index.html`, `js/`, Git,
+or browser network responses. Enable **Places API (New)** for live local place
+search and opening-hour data, and **Routes API** for Google route distance and
+travel time. The application still displays an organization’s official website
+so users can confirm service availability directly.
 
 ### BridgeAI response measurement
 
